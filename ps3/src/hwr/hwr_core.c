@@ -611,24 +611,23 @@ static int sprite_dir(const pv *t, int n, int *sx, int *sy)
     return dx != 0;
 }
 
-static void ps1_sample_shift(pv *t, int n)
+static void ps1_sample_shift(pv *t, int n, int tex, int gour)
 {
-    int k, i;
+    int k;
     const float dx = DX, dy0 = DY;
     for (k = 0; k + 2 < n; k += 3) {
         pv *a = &t[k], *b = &t[k + 1], *c = &t[k + 2];
         float e1x = b->x - a->x, e1y = b->y - a->y, e2x = c->x - a->x, e2y = c->y - a->y;
-        float det = e1x * e2y - e2x * e1y, ix;
-        float *pa[5] = { &a->u, &a->v, &a->r, &a->g, &a->b };
+        float det, ix;
         a->x += dx; b->x += dx; c->x += dx; a->y += dy0; b->y += dy0; c->y += dy0;
+        if (!tex && !gour) continue;
+        det = e1x * e2y - e2x * e1y;
         if (det > -0.5f && det < 0.5f) continue;      /* degenerate: nothing is drawn anyway */
         ix = 1.f / det;
-        for (i = 0; i < 5; i++) {
-            size_t off = (size_t)((char *)pa[i] - (char *)a);
-            float va = *pa[i], vb = *(float *)((char *)b + off), vc = *(float *)((char *)c + off);
-            float gx = ((vb - va) * e2y - (vc - va) * e1y) * ix;
-            float gy = ((vc - va) * e1x - (vb - va) * e2x) * ix;
-            float s = -0.5f * gy + (i < 2 ? 1.f / 256.f : 0.f) + dx * gx + dy0 * gy;
+        if (tex) {
+            float du1 = b->u - a->u, du2 = c->u - a->u;
+            float gx = (du1 * e2y - du2 * e1y) * ix, gy = (du2 * e1x - du1 * e2x) * ix;
+            float su = -0.5f * gy + (1.f / 256.f) + dx * gx + dy0 * gy;
             /* across too, when a pixel spans more than one texel: the PS1 takes the
                texel at the pixel's left edge, a GPU the one at its centre, gx / 2
                further (X-Files picks single bytes of its 24-bit picture with quads
@@ -638,8 +637,26 @@ static void ps1_sample_shift(pv *t, int n)
                that texel, not its edge: the RSX puts the corners on its sub-pixel
                grid, which moves the coordinates by up to gx / 64 (at the edge
                the cursor's colours came from the byte before) */
-            if (i < 2 && (gx > 1.f || gx < -1.f)) s += -0.5f * gx + 0.5f - 1.f / 256.f;
-            *(float *)((char *)a + off) += s; *(float *)((char *)b + off) += s; *(float *)((char *)c + off) += s;
+            if (gx > 1.f || gx < -1.f) su += -0.5f * gx + 0.5f - 1.f / 256.f;
+            a->u += su; b->u += su; c->u += su;
+            {
+                float dv1 = b->v - a->v, dv2 = c->v - a->v;
+                float vx = (dv1 * e2y - dv2 * e1y) * ix, vy = (dv2 * e1x - dv1 * e2x) * ix;
+                float sv = -0.5f * vy + (1.f / 256.f) + dx * vx + dy0 * vy;
+                if (vx > 1.f || vx < -1.f) sv += -0.5f * vx + 0.5f - 1.f / 256.f;
+                a->v += sv; b->v += sv; c->v += sv;
+            }
+        }
+        if (gour) {
+            float dr1 = b->r - a->r, dr2 = c->r - a->r;
+            float sr = (-0.5f + dy0) * ((dr2 * e1x - dr1 * e2x) * ix) + dx * ((dr1 * e2y - dr2 * e1y) * ix);
+            float dg1 = b->g - a->g, dg2 = c->g - a->g;
+            float sg = (-0.5f + dy0) * ((dg2 * e1x - dg1 * e2x) * ix) + dx * ((dg1 * e2y - dg2 * e1y) * ix);
+            float db1 = b->b - a->b, db2 = c->b - a->b;
+            float sb = (-0.5f + dy0) * ((db2 * e1x - db1 * e2x) * ix) + dx * ((db1 * e2y - db2 * e1y) * ix);
+            a->r += sr; b->r += sr; c->r += sr;
+            a->g += sg; b->g += sg; c->g += sg;
+            a->b += sb; b->b += sb; c->b += sb;
         }
     }
 }
@@ -759,14 +776,16 @@ static inline float seam_rsqrt(float x)
    it — per-triangle is the correct unit here. */
 static int tri_is_sprite(const pv *a, const pv *b, const pv *c)
 {
-    int e1x = (int)(b->x - a->x), e1y = (int)(b->y - a->y);
-    int e2x = (int)(c->x - a->x), e2y = (int)(c->y - a->y);
-    int det = e1x * e2y - e2x * e1y;
-    int du1 = (int)(b->u - a->u), du2 = (int)(c->u - a->u);
-    int dv1 = (int)(b->v - a->v), dv2 = (int)(c->v - a->v);
-    if (det == 0) return 0;
+    /* p[].x/y/u/v are exact integers in [-1023..1023] / [0..255]; float products fit
+       well within 24-bit mantissa, avoiding 8 integer-cast LHS stalls on the PPU. */
+    float e1x = b->x - a->x, e1y = b->y - a->y;
+    float e2x = c->x - a->x, e2y = c->y - a->y;
+    float det = e1x * e2y - e2x * e1y;
+    float du1 = b->u - a->u, du2 = c->u - a->u;
+    float dv1 = b->v - a->v, dv2 = c->v - a->v;
+    if (det == 0.f) return 0;
     /* dU/dY numerator: (uc-ua)*e1x - (ub-ua)*e2x ; dV/dX numerator: (vb-va)*e2y - (vc-va)*e1y */
-    return (du2 * e1x - du1 * e2x) == 0 && (dv1 * e2y - dv2 * e1y) == 0;
+    return (du2 * e1x == du1 * e2x) && (dv1 * e2y == dv2 * e1y);
 }
 static int poly_is_sprite(const pv *t, int n)
 {
@@ -842,7 +861,7 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
                at two places, thin slits all over RE3's Jill */
             struct pgxp_cand a;
             nc[i] = pgxp_lite_cands(xys[i], cd[i]);
-            if (pgxp_lite_cand_at && pgxp_lite_cand_at(xyp[i], xys[i], &a) > 0) {
+            if ((nc[i] != 1 || psx_debug_trace) && pgxp_lite_cand_at && pgxp_lite_cand_at(xyp[i], xys[i], &a) > 0) {
                 exact++;
                 if (!nc[i]) { cd[i][0] = a; nc[i] = 1; }
                 else if (nc[i] > 1) {
@@ -946,18 +965,26 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
                whose corners agree best (the first that fitted let a palm tree behind
                Nina in Tekken 3 take her depth whenever hers was stored first) */
             if (nz == n) {
-                float bhi = 0.f, blo = 1.f, zb[4];
                 for (i = 0; i < n; i++) if (z[i][1] != 0.f) alt |= 1 << i;
-                for (m = 0; m < 16; m++) {
-                    float lo, hi;
-                    if (m & ~alt) continue;
-                    for (i = 0; i < n; i++) zz[i] = (m >> i) & 1 ? z[i][1] : z[i][0];
-                    if (!pgxp_depths_fit(px, py, zz, n)) continue;
-                    lo = hi = zz[0];
-                    for (i = 1; i < n; i++) { if (zz[i] < lo) lo = zz[i]; if (zz[i] > hi) hi = zz[i]; }
-                    if (!ok || hi * blo < bhi * lo) { bhi = hi; blo = lo; for (i = 0; i < n; i++) zb[i] = zz[i]; ok = 1; }   /* hi / lo smallest */
+                if (!alt) {
+                    for (i = 0; i < n; i++) zz[i] = z[i][0];
+                    ok = pgxp_depths_fit(px, py, zz, n);
+                } else {
+                    float bhi = 0.f, blo = 1.f, zb[4];
+                    m = alt;
+                    for (;;) {
+                        float lo, hi;
+                        for (i = 0; i < n; i++) zz[i] = (m >> i) & 1 ? z[i][1] : z[i][0];
+                        if (pgxp_depths_fit(px, py, zz, n)) {
+                            lo = hi = zz[0];
+                            for (i = 1; i < n; i++) { if (zz[i] < lo) lo = zz[i]; if (zz[i] > hi) hi = zz[i]; }
+                            if (!ok || hi * blo < bhi * lo) { bhi = hi; blo = lo; for (i = 0; i < n; i++) zb[i] = zz[i]; ok = 1; }   /* hi / lo smallest */
+                        }
+                        if (!m) break;
+                        m = (m - 1) & alt;
+                    }
+                    if (ok) for (i = 0; i < n; i++) zz[i] = zb[i];
                 }
-                if (ok) for (i = 0; i < n; i++) zz[i] = zb[i];
             }
             /* otherwise repair the odd corner (pgxp_depth.h) rather than drawing the
                polygon flat for a frame */
@@ -1093,7 +1120,7 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
     if (umax > umin) { if (s1 && sdx < 0) umin++; else umax--; }
     if (vmax > vmin) { if (s1 && sdy < 0) vmin++; else vmax--; }
     pt1 = PG_TB();
-    if (s1) sprite_sample_shift(t, nt, sdx, sdy); else ps1_sample_shift(t, nt);
+    if (s1) sprite_sample_shift(t, nt, sdx, sdy); else ps1_sample_shift(t, nt, tex, gour);
     { unsigned long long q = PG_TB(); hwr_poly_t_shift += q - pt1; pt1 = q; }
     tex_setup(tex, raw, cx, cy, umin, umax, vmin, vmax, ta, ca);
     if (!prepare(tex, ta[0], ta[1], ta[2], ta[3], ca[0], ca[1], ca[2])) { hwr_poly_t_all += PG_TB() - pt0; return; }

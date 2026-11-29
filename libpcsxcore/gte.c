@@ -820,8 +820,18 @@ static inline void gteNCLIP_(psxCP2Regs *regs)
 	   result above. (Design A's corr-shadow NCLIP was deleted: its
 	   coordinates were never verified against the picture.) */
 	if (pgxp_cull_track) {
+		int32_t e1x = gteSX1 - gteSX0, e1y = gteSY1 - gteSY0;
+		int32_t e2x = gteSX2 - gteSX0, e2y = gteSY2 - gteSY0;
+		int64_t idet = (s64)(gteSX0 * (gteSY1 - gteSY2)) +
+			       gteSX1 * (gteSY2 - gteSY0) +
+			       gteSX2 * (gteSY0 - gteSY1);
+		int64_t bound = 4 * ((e1x < 0 ? -e1x : e1x) + (e1y < 0 ? -e1y : e1y) +
+				     (e2x < 0 ? -e2x : e2x) + (e2y < 0 ? -e2y : e2y)) + 32;
 		int64_t det;
-		if (pgxp_lite_nclip(gteSX0, gteSY0, gteSX1, gteSY1, gteSX2, gteSY2, &det)) {
+		/* PGXP offsets are clamped to (-2, 2), so |det - idet| < bound; skip NCLIP
+		   lookup (and avoid flushing pq) when the precise winding cannot flip or zero. */
+		if (idet >= -bound && idet <= bound &&
+		    pgxp_lite_nclip(gteSX0, gteSY0, gteSX1, gteSY1, gteSX2, gteSY2, &det)) {
 			flags = 0;   /* mac0flags only sets bits: drop the integer result's flags */
 			gteMAC0 = mac0flags(&flags, det);
 		}
