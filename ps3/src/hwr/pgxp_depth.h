@@ -39,14 +39,19 @@ static inline int pgxp_depths_fit(const float *x, const float *y, const float *z
     int i;
     for (i = 1; i < n; i++) { if (z[i] < zmin) zmin = z[i]; if (z[i] > zmax) zmax = z[i]; }
     if (zmin <= 0.f || zmax > 64.f * zmin) return 0;
-    if (n == 4) {   /* the fourth corner against the plane through the other three (pgxp_plane_q) */
+    if (n == 4) {   /* the fourth corner against the plane through the other three (pgxp_plane_q), division-free */
         float x1 = x[1] - x[0], y1 = y[1] - y[0], x2 = x[2] - x[0], y2 = y[2] - y[0];
         float det = x1 * y2 - x2 * y1;
         if (det >= 4.f || det <= -4.f) {
-            float ia = 1.f / z[0], q1 = 1.f / z[1] - ia, q2 = 1.f / z[2] - ia, id = 1.f / det;
-            float qa = (q1 * y2 - q2 * y1) * id, qb = (x1 * q2 - x2 * q1) * id;
-            float q = ia + qa * (x[3] - x[0]) + qb * (y[3] - y[0]);
-            if (q != 0.f) { float r = q * z[3]; return r > 0.85f && r < 1.15f; }
+            float x3 = x[3] - x[0], y3 = y[3] - y[0];
+            float c1 = x3 * y2 - x2 * y3, c2 = x1 * y3 - y1 * x3, c0 = det - c1 - c2;
+            float z01 = z[0] * z[1];
+            float num = z[3] * (c0 * z[1] * z[2] + c1 * z[0] * z[2] + c2 * z01);
+            if (num != 0.f) {
+                float den = det * z01 * z[2];
+                if (den < 0.f) { num = -num; den = -den; }
+                return num > 0.85f * den && num < 1.15f * den;
+            }
         }
     }
     return zmax <= 2.f * zmin;   /* a triangle (or a quad with three corners in a line) */

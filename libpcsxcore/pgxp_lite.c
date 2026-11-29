@@ -11,6 +11,8 @@ unsigned int pgxp_lite_frame;
 unsigned int pgxp_lite_stores, pgxp_lite_hits, pgxp_lite_misses;
 unsigned long long pgxp_lite_ticks;
 
+extern int psx_debug_trace;   /* libpcsxcore/misc.c: front end debug log */
+
 /* 4-way set-associative, 64K vertices: a 3D game projects a few thousand per
    frame (Tekken 3 about 3000); a vertex lost before its polygon is drawn makes
    that polygon jump between exact and rounded positions from frame to frame.
@@ -207,13 +209,11 @@ static void store_do_(uint32_t sxy, float dx, float dy, float z, float fsx, floa
 	e->n = 1;
 }
 
-int pgxp_lite_cands(uint32_t sxy, struct pgxp_cand *c)
+static int pgxp_cands_nopq(uint32_t sxy, struct pgxp_cand *c)
 {
-	const struct pgxp_ent *set;
+	const struct pgxp_ent *set = pgxp_set(sxy);
 	uint16_t now = (uint16_t)(pgxp_lite_frame + 1);
 	int i;
-	if (pq_n) pq_flush();
-	set = pgxp_set(sxy);
 	for (i = 0; i < PGXP_WAYS; i++) {
 		const struct pgxp_ent *e = &set[i];
 		if (e->n && e->key == sxy && (uint16_t)(now - e->frame) <= PGXP_AGE) {
@@ -225,6 +225,12 @@ int pgxp_lite_cands(uint32_t sxy, struct pgxp_cand *c)
 	}
 	pgxp_lite_misses++;
 	return 0;
+}
+
+int pgxp_lite_cands(uint32_t sxy, struct pgxp_cand *c)
+{
+	if (pq_n) pq_flush();
+	return pgxp_cands_nopq(sxy, c);
 }
 
 int pgxp_lite_find(uint32_t sxy, float *dx, float *dy, float *z)
@@ -351,7 +357,7 @@ static void pq_flush(void)
 {
 	unsigned int i, j, n = pq_n;
 #if defined(__powerpc__) || defined(__PPC__)
-	unsigned long long t0 = __builtin_ppc_get_timebase();
+	unsigned long long t0 = psx_debug_trace ? __builtin_ppc_get_timebase() : 0ull;
 #endif
 	pq_n = 0;
 	if (!i16_ok) i16_init();
@@ -365,7 +371,7 @@ static void pq_flush(void)
 		}
 	}
 #if defined(__powerpc__) || defined(__PPC__)
-	pgxp_lite_ticks += __builtin_ppc_get_timebase() - t0;
+	if (psx_debug_trace) pgxp_lite_ticks += __builtin_ppc_get_timebase() - t0;
 #endif
 }
 
@@ -522,9 +528,15 @@ int pgxp_lite_nclip(int sx0, int sy0, int sx1, int sy1, int sx2, int sy2, int64_
 	float x[3], y[3], d;
 	int64_t idet;
 	int i, guessed = 0;
+	uint32_t w[3];
 	if (!pgxp_cull_track) return 0;
+	if (pq_n) pq_flush();
+	for (i = 0; i < 3; i++) {
+		w[i] = pgxp_pack_sxy(sx[i], sy[i]);
+		__builtin_prefetch(pgxp_set(w[i]));
+	}
 	for (i = 0; i < 3; i++)
-		nc[i] = pgxp_lite_cands(pgxp_pack_sxy(sx[i], sy[i]), cd[i]);
+		nc[i] = pgxp_cands_nopq(w[i], cd[i]);
 	/* Ambiguity, do_poly's first pass (same formula): the unambiguous
 	   corners set the seq window (smin/smax) and the reference (ref =
 	   the last one's seq); a two-candidate corner takes the candidate
