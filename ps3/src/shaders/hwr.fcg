@@ -157,7 +157,13 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
            uniform sampler2D vram16, uniform sampler2D vram8) : COLOR
 {
 #if MCHK
+#if MODE == 3
+    /* framebuffer sampling: uv.zw are upscaled target pixels; fold them back
+       into the native VRAM texel grid before the bit-15 read */
+    if (h4tex2D(vram16, frac((floor(uv.zw * t1.zw) + 0.5f) / (float2(1024.0f, 512.0f) * t1.zw))).a > 0.5h) discard;
+#else
     if (h4tex2D(vram16, (floor(uv.zw) + 0.5f) * float2(1.0f / 1024.0f, 1.0f / 512.0f)).a > 0.5h) discard;
+#endif
 #endif
 #if MODE == 0
     /* native VRAM (t2.x = 1): the PS1 keeps the top 5 bits of each 8-bit colour (the
@@ -178,21 +184,47 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
        The window is applied to the integer part only; the final clamp to lim
        keeps the sample from blending past the primitive's texel range. The
        common code below (transparent drop, modulation) runs unchanged. */
+    /* t1.zw = upscaled target pixels per native texel (SwanStation: use
+       upscaled coords, clamp to the upscaled UV limits) */
+    float2 sc = t1.zw;
     float2 p = uv.xy - 256.0f * floor(uv.xy * (1.0f / 256.0f));
-    float2 ip = clamp(floor(p), lim.xy, lim.zw);
 #if TWIN
+    float2 ip = clamp(floor(p), lim.xy, lim.zw);
     ip.x = twin(ip.x, t2.z, t3.x);
     ip.y = twin(ip.y, t2.w, t3.y);
-    p = ip + (p - floor(p));
+    float2 up = ip * sc + clamp((p - floor(p)) * sc, float2(0.5f, 0.5f), sc - 0.5f);
 #else
-    p = clamp(ip + (p - floor(p)), lim.xy, lim.zw);
+    float2 up = clamp(p * sc, lim.xy * sc + 0.5f, (lim.zw + 1.0f) * sc - 0.5f);
 #endif
-    t = h4tex2D(vram16, (t1.xy + p) * float2(1.0f / 1024.0f, 1.0f / 512.0f));
+    t = h4tex2D(vram16, frac((t1.xy * sc + up) / (float2(1024.0f, 512.0f) * sc)));
 #elif FILT
     /* Bilinear: the 4 texels around the texel centre (uv - 0.5). Each tap is
        clamped to lim, then windowed, exactly as the nearest fetch is.
        taps = (ux0, vy0, ux1, vy1) shares X and Y coordinates across the 4 taps. */
     float2 pc = uv.xy - 256.0f * floor(uv.xy * (1.0f / 256.0f));
+#if MODE == 3
+    /* upscaled space: taps are target pixels, limits are extended to cover
+       every target pixel inside the native texel (SwanStation UV limits). */
+    float2 sc = t1.zw;
+    float2 pu = pc * sc;
+    float2 base = floor(pu - 0.5f);
+    float4 taps = clamp(float4(base, base + 1.0f), (lim.xy * sc).xyxy, ((lim.zw + 1.0f) * sc - 1.0f).xyxy);
+#if TWIN
+    /* window the native texel, then put back its upscaled sub-texel offset */
+    {
+        float4 mx4 = twin_mw4(t2.z); float mx5 = twin_mw5(t2.z); float ox8 = floor(t3.x + 0.5f) * 8.0f;
+        float2 nx = floor((taps.xz + 0.1f) / sc.x);
+        taps.x = twin_fast(nx.x, mx4, mx5, ox8) * sc.x + (taps.x - nx.x * sc.x);
+        taps.z = twin_fast(nx.y, mx4, mx5, ox8) * sc.x + (taps.z - nx.y * sc.x);
+    }
+    {
+        float4 my4 = twin_mw4(t2.w); float my5 = twin_mw5(t2.w); float oy8 = floor(t3.y + 0.5f) * 8.0f;
+        float2 ny = floor((taps.yw + 0.1f) / sc.y);
+        taps.y = twin_fast(ny.x, my4, my5, oy8) * sc.y + (taps.y - ny.x * sc.y);
+        taps.w = twin_fast(ny.y, my4, my5, oy8) * sc.y + (taps.w - ny.y * sc.y);
+    }
+#endif
+#else
     float2 base = floor(pc - 0.5f);
     float4 taps = clamp(float4(base, base + 1.0f), lim.xyxy, lim.zwzw);
 #if TWIN
@@ -206,6 +238,7 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
         taps.y = twin_fast(taps.y, my4, my5, oy8);
         taps.w = twin_fast(taps.w, my4, my5, oy8);
     }
+#endif
 #endif
     half4 s00, s10, s01, s11;
 #if MODE == 1
@@ -251,20 +284,27 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
         s11 = h4tex2D(vram16, float2(cu.w, cv));
     }
 #else
+    /* MODE 3: sample the upscaled framebuffer with the tap's target-pixel
+       coordinates folded back into the wrapped VRAM texture grid */
     {
-        float2 ux = (t1.x + taps.xz) * (1.0f / 1024.0f);
-        float2 vy = (t1.y + taps.yw) * (1.0f / 512.0f);
-        s00 = h4tex2D(vram16, float2(ux.x, vy.x));
-        s10 = h4tex2D(vram16, float2(ux.y, vy.x));
-        s01 = h4tex2D(vram16, float2(ux.x, vy.y));
-        s11 = h4tex2D(vram16, float2(ux.y, vy.y));
+        float2 dim = float2(1024.0f, 512.0f) * sc;
+        float2 uv0 = frac((t1.xy * sc + taps.xy + 0.5f) / dim);
+        float2 uv1 = frac((t1.xy * sc + taps.zw + 0.5f) / dim);
+        s00 = h4tex2D(vram16, float2(uv0.x, uv0.y));
+        s10 = h4tex2D(vram16, float2(uv1.x, uv0.y));
+        s01 = h4tex2D(vram16, float2(uv0.x, uv1.y));
+        s11 = h4tex2D(vram16, float2(uv1.x, uv1.y));
     }
 #endif
-    half4 nz = step(0.01h, half4(dot(s00, half4(1.0h, 1.0h, 1.0h, 1.0h)),
+    half4 nz = step(0.001h, half4(dot(s00, half4(1.0h, 1.0h, 1.0h, 1.0h)),
                                  dot(s10, half4(1.0h, 1.0h, 1.0h, 1.0h)),
                                  dot(s01, half4(1.0h, 1.0h, 1.0h, 1.0h)),
                                  dot(s11, half4(1.0h, 1.0h, 1.0h, 1.0h))));
+#if MODE == 3
+    float2 fr = frac(pu - 0.5f);
+#else
     float2 fr = frac(uv.xy - 0.5f);
+#endif
     float4 w = float4((1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
                       (1.0f - fr.x) * fr.y, fr.x * fr.y);
     float4 wa = w * (float4)nz;
@@ -272,6 +312,20 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
     if (ialpha <= 0.0f) discard;
     wa *= (1.0f / ialpha);
     t = s00 * (half)wa.x + s10 * (half)wa.y + s01 * (half)wa.z + s11 * (half)wa.w;
+#else
+#if MODE == 3
+    /* Nearest framebuffer sampling: clamp in target-pixel space, split the
+       upscaled pixel from its native texel, then fold both into VRAM's grid. */
+    float2 sc = t1.zw;
+    float2 p = uv.xy - 256.0f * floor(uv.xy * (1.0f / 256.0f));
+    p = clamp(p, lim.xy, lim.zw + (1.0f - 1.0f / 256.0f));
+    float2 ip = floor(p);
+    float2 sub = floor((p - ip) * sc);
+#if TWIN
+    ip.x = twin(ip.x, t2.z, t3.x);
+    ip.y = twin(ip.y, t2.w, t3.y);
+#endif
+    t = h4tex2D(vram16, frac((t1.xy * sc + ip * sc + sub + 0.5f) / (float2(1024.0f, 512.0f) * sc)));
 #else
     float2 w = floor(uv.xy);
     w = floor(clamp(w - 256.0f * floor(w * (1.0f / 256.0f)), lim.xy, lim.zw) + 0.5f);
@@ -292,8 +346,7 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
     float b = floor(tex2D(vram8, float2(t1.x * 2.0f + w.x - 2.0f * m2 + 0.5f, t1.y + w.y) *
                                  float2(1.0f / 2048.0f, 1.0f / 512.0f)).x * 255.0f + 0.5f);
     t = h4tex2D(vram16, float2(t1.z + b, t1.w) * float2(1.0f / 1024.0f, 1.0f / 512.0f));
-#else
-    t = h4tex2D(vram16, (t1.xy + w) * float2(1.0f / 1024.0f, 1.0f / 512.0f));
+#endif
 #endif
 #endif
     /* never the transparent 0000 texel, and only this pass's texels */
@@ -302,14 +355,30 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
 #else
     if ((dot(t, half4(1.0h, 1.0h, 1.0h, 1.0h)) == 0.0h ? 1.0h : 0.0h) + (half)t3.z + t.a * (half)t3.w > 0.5h) discard;
 #endif
-    /* modulation: 5-bit texel * vertex colour / 128, rounded down like the PS1 (raw
-       textures have colour 128); in float: the product reaches 7905 */
-    float3 c5 = floor((float3)t.rgb * 31.0f + 0.5f), c8 = floor(col.rgb * 128.0f + (1.0f / 64.0f));
+    /* alpha is written together with the colour at the end (fpcheck.py hazard) */
+    half out_a = max(t.a, (half)col.a);
+    float3 c8 = floor(col.rgb * 128.0f + (1.0f / 64.0f));
+#if MODE == 3
+    /* 8-bit preservation: upscaled MODE 3 keeps all 8 colour bits instead of
+       the PS1's 5-bit rounding; native VRAM still rounds down when asked. */
+#if FILT || PERF
+    return half4((half3)min((float3)t.rgb * c8 * (1.0f / 128.0f), 1.0f), out_a);
+#else
+    float3 mo8 = (float3)t.rgb * c8 * (1.0f / 128.0f);
+    float3 c5 = floor((float3)t.rgb * 31.0f + 0.5f);
+    float3 mo5 = floor(c5 * c8 * (1.0f / 128.0f)) * (1.0f / 31.0f);
+    return half4((half3)min(lerp(mo8, mo5, t2.x), 1.0f), out_a);
+#endif
+#else
+    /* 5-bit texel * vertex colour / 128, rounded down like the PS1 (raw
+       textures have colour 128); in float the product reaches 7905 */
+    float3 c5 = floor((float3)t.rgb * 31.0f + 0.5f);
     float3 mo = c5 * c8 * (1.0f / 128.0f);        /* t2.x: native VRAM rounds down (see MODE 0) */
 #if FILT || PERF
-    return half4(min(mo, 31.0f) * (1.0f / 31.0f), max(t.a, (half)col.a));
+    return half4(min(mo, 31.0f) * (1.0f / 31.0f), out_a);
 #else
-    return half4(min(lerp(mo, floor(mo), t2.x), 31.0f) * (1.0f / 31.0f), max(t.a, (half)col.a));
+    return half4(min(lerp(mo, floor(mo), t2.x), 31.0f) * (1.0f / 31.0f), out_a);
+#endif
 #endif
 #endif
 }

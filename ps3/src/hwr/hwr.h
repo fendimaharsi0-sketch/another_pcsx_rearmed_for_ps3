@@ -79,6 +79,9 @@ typedef struct hwr_dev {
        them (128-byte aligned, the backend's own memory: submit then uses them where
        they are instead of copying). NULL: the core's own buffer */
     hwr_vtx *(*vtx_area)(struct hwr_dev *d, int *cap);
+    /* optional: make the framebuffer rect (native coords, exclusive end) in the
+       upscaled target current before a 15bpp texture samples it. NULL: no sync */
+    void (*sync_fb)(struct hwr_dev *d, int x0, int y0, int x1, int y1);
 } hwr_dev;
 
 extern int hwr_sprites_apart;          /* the backend: hwr_op.sprite is wanted (see hwr_core.c) */
@@ -117,7 +120,7 @@ int  hwr_present(int x, int y, int w, int h, int bgr24);  /* 1 = frame shown by 
 void hwr_shown_size(int *w, int *h);                      /* native size of the picture shown (0: none) */
 
 /* statistics for the log */
-typedef struct { unsigned frames, prims, snapshots, fallbacks, overflow_frames, max_snaps, mask_checks; } hwr_stats_t;
+typedef struct { unsigned frames, prims, snapshots, fallbacks, overflow_frames, max_snaps, mask_checks, m3_prims, m3_fb_hits, b_tex, b_clut; } hwr_stats_t;
 extern hwr_stats_t hwr_stats;
 
 #endif

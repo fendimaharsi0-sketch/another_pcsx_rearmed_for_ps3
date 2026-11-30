@@ -12,6 +12,7 @@ void main(float4 pos : POSITION,   /* x, y, u, v */
           float4 lim : TEXCOORD4,  /* umin, vmin, umax, vmax */
           float4 pg  : TEXCOORD5,  /* PGXP-lite: sub-pixel offset (1/1024 pixel), relative depth (1/32767; 0 none) */
           uniform float native,    /* 1 in the native VRAM pass: colours rounded like the PS1 */
+          uniform float4 upsc,     /* MODE=3 framebuffer sampling: upscaled target pixels per native texel */
           out float4 oPos : POSITION,
           out float4 oUv  : TEXCOORD0,
           out float4 oCol : TEXCOORD1,
@@ -38,7 +39,10 @@ void main(float4 pos : POSITION,   /* x, y, u, v */
        pass as weights (drop = w2 + bit15 * (w1 - w2)) */
     float ps = floor(t3.z + 0.5f), w1 = ps == 1.0f ? 1.0f : 0.0f, w2 = ps == 2.0f ? 1.0f : 0.0f;
     oCol = float4(col.bgr * (t2.x < 0.5f ? 1.0f / 255.0f : 1.0f / 128.0f), t3.w);
-    oT1 = t1 + 0.5f;
+    /* MODE 3 (15-bit direct) samples the upscaled framebuffer: .zw carry the
+       target-pixels-per-native-texel scale to the fragment program. */
+    float m3 = (t2.x > 2.5f && t2.x < 3.5f) ? 1.0f : 0.0f;
+    oT1 = lerp(t1 + 0.5f, float4(t1.xy, upsc.xy), m3);
     oT2 = float4(native, t2.yzw);   /* .x: round colours to 5 bits like the PS1 */
     oT3 = float4(t3.x, t3.y, w2, w1 - w2);
 #else
