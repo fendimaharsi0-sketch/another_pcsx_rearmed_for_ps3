@@ -97,6 +97,11 @@ static struct {
 /* batch = run of draws that sample the same VRAM snapshot */
 static int batch_open, snapped;
 static int bx0, by0, bx1, by1;         /* area drawn in this batch (native, exclusive end) */
+static uint16_t batch_dirty[16];       /* 64x32 block map of the same area */
+static uint16_t up_dirty[16];          /* MODE=4 upload quads emitted in this batch */
+static int upx0, upy0, upx1, upy1;     /* bounding box of up_dirty */
+static uint16_t fb_dirty[16];          /* areas in R.tgt newer than R.tgt_read */
+static int fbx0, fby0, fbx1, fby1;     /* bounding box of fb_dirty */
 static struct { int x0, y0, x1, y1; } dirty[MAXDIRTY];
 static int ndirty;
 static int frame_snaps, frame_overflow;
@@ -148,6 +153,64 @@ void hwr_sync_ecmds(const uint32_t *ex)
     for (i = 1; i <= 6; i++) ecmd((ex[i] & 0x00ffffff) | ((0xe0u + i) << 24));
 }
 
+/* ---------------- coarse 64x32 block maps ----------------
+ * 1024x512 VRAM is 16 columns x 16 rows of 64x32 blocks; each row is one
+ * uint16_t. The bounding box is only a cheap reject test: the bits say which
+ * blocks are really dirty, so two disjoint corners do not taint the middle. */
+static void bmap_clear(uint16_t m[16], int *x0, int *y0, int *x1, int *y1)
+{
+    memset(m, 0, 16 * sizeof *m);
+    *x0 = *y0 = 1 << 20; *x1 = *y1 = -(1 << 20);
+}
+
+static void bmap_mark(uint16_t m[16], int *x0, int *y0, int *x1, int *y1,
+                      int ax0, int ay0, int ax1, int ay1)
+{
+    int bx, by;
+    if (ax0 < 0) ax0 = 0;
+    if (ay0 < 0) ay0 = 0;
+    if (ax1 > 1024) ax1 = 1024;
+    if (ay1 > 512) ay1 = 512;
+    if (ax1 <= ax0 || ay1 <= ay0) return;
+    if (ax0 < *x0) *x0 = ax0;
+    if (ay0 < *y0) *y0 = ay0;
+    if (ax1 > *x1) *x1 = ax1;
+    if (ay1 > *y1) *y1 = ay1;
+    for (by = ay0 >> 5; by <= (ay1 - 1) >> 5; by++)
+        for (bx = ax0 >> 6; bx <= (ax1 - 1) >> 6; bx++)
+            m[by] |= (uint16_t)(1u << bx);
+}
+
+static int bmap_overlap1(const uint16_t m[16], int bx0, int by0, int bx1, int by1,
+                         int x0, int y0, int x1, int y1)
+{
+    uint16_t mask;
+    int by;
+    if (!(x0 < bx1 && x1 > bx0 && y0 < by1 && y1 > by0)) return 0;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > 1024) x1 = 1024;
+    if (y1 > 512) y1 = 512;
+    if (x1 <= x0 || y1 <= y0) return 0;
+    mask = (uint16_t)((0xffffu << (x0 >> 6)) & ((1u << (((x1 - 1) >> 6) + 1)) - 1));
+    for (by = y0 >> 5; by <= (y1 - 1) >> 5; by++)
+        if (m[by] & mask) return 1;
+    return 0;
+}
+
+/* rect that may wrap around the 1024x512 edges, against a block map */
+static int bmap_overlaps(const uint16_t m[16], int bx0, int by0, int bx1, int by1,
+                         int x, int y, int w, int h)
+{
+    int r = 0;
+    x &= 1023; y &= 511;
+    r |= bmap_overlap1(m, bx0, by0, bx1, by1, x, y, x + w, y + h);
+    if (x + w > 1024) r |= bmap_overlap1(m, bx0, by0, bx1, by1, 0, y, x + w - 1024, y + h);
+    if (y + h > 512) r |= bmap_overlap1(m, bx0, by0, bx1, by1, x, 0, x + w, y + h - 512);
+    if (x + w > 1024 && y + h > 512) r |= bmap_overlap1(m, bx0, by0, bx1, by1, 0, 0, x + w - 1024, y + h - 512);
+    return r;
+}
+
 /* ---------------- ops and vertices ---------------- */
 
 static void close_group(void)
@@ -173,6 +236,7 @@ static void submit(void)
     if (nops && dev) dev->submit(dev, ops, nops, vb, nv);
     nops = 0; nv = 0;
     vb = NULL;                          /* the backend's area is used up */
+    bmap_clear(up_dirty, &upx0, &upy0, &upx1, &upy1);
 }
 
 static void reserve(int n)
@@ -342,7 +406,8 @@ static void close_batch(void)
 static void open_batch(void)
 {
     batch_open = 1; snapped = 0;
-    bx0 = by0 = 1 << 20; bx1 = by1 = -(1 << 20);
+    bmap_clear(batch_dirty, &bx0, &by0, &bx1, &by1);
+    bmap_clear(up_dirty, &upx0, &upy0, &upx1, &upy1);
 }
 
 static int take_snapshot(void)
@@ -367,6 +432,10 @@ static int take_snapshot(void)
             { x0, y0, x0, y0, 0, 0, 0 }, { x1, y0, x1, y0, 0, 0, 0 }, { x0, y1, x0, y1, 0, 0, 0 },
             { x1, y0, x1, y0, 0, 0, 0 }, { x0, y1, x0, y1, 0, 0, 0 }, { x1, y1, x1, y1, 0, 0, 0 } };
         cur_spr = 0; emit(q, 6, 0, 0, full);
+        bmap_mark(up_dirty, &upx0, &upy0, &upx1, &upy1,
+                  dirty[i].x0, dirty[i].y0, dirty[i].x1, dirty[i].y1);
+        bmap_mark(fb_dirty, &fbx0, &fby0, &fbx1, &fby1,
+                  dirty[i].x0, dirty[i].y0, dirty[i].x1, dirty[i].y1);
     }
     ndirty = 0;
     tmpl = keep;
@@ -424,16 +493,10 @@ static int overlap1(int x0, int y0, int x1, int y1)
 {
     return x0 < bx1 && x1 > bx0 && y0 < by1 && y1 > by0;
 }
-/* rect with wrap-around against the area drawn in the current batch */
+/* rect with wrap-around against the blocks drawn in the current batch */
 static int overlaps(int x, int y, int w, int h)
 {
-    int r = 0;
-    x &= 1023; y &= 511;
-    r |= overlap1(x, y, x + w, y + h);
-    if (x + w > 1024) r |= overlap1(0, y, x + w - 1024, y + h);
-    if (y + h > 512) r |= overlap1(x, 0, x + w, y + h - 512);
-    if (x + w > 1024 && y + h > 512) r |= overlap1(0, 0, x + w - 1024, y + h - 512);
-    return r;
+    return bmap_overlaps(batch_dirty, bx0, by0, bx1, by1, x, y, w, h);
 }
 
 /* ---------------- primitives ---------------- */
@@ -445,15 +508,37 @@ static int scissor(int *sc)
 }
 
 /* make sure the batch can sample VRAM for a primitive textured from the given areas */
-static int prepare(int textured, int tx, int ty, int tw, int th, int cx, int cy, int cw)
+static int prepare(int textured, int mode, int tx, int ty, int tw, int th, int cx, int cy, int cw)
 {
     if (!batch_open) open_batch();
     if (ndirty && !snapped && !take_snapshot()) return 0;
     if (!textured) return 1;
-    if (snapped && (overlaps(tx, ty, tw, th) || overlaps(cx, cy, cw, 1))) {
-        close_batch(); open_batch();   /* texture was drawn to in this batch: render-to-texture */
+    if (mode == 3) hwr_stats.m3_prims++;
+    /* texture was drawn to in this batch, or a 15bpp texture must see pixels
+       uploaded by an earlier MODE=4 quad: render-to-texture barrier */
+    if (snapped) {
+        int ot = overlaps(tx, ty, tw, th), oc = overlaps(cx, cy, cw, 1);
+        int ou = (mode == 3 && dev->sync_fb &&
+                  bmap_overlaps(up_dirty, upx0, upy0, upx1, upy1, tx, ty, tw, th));
+        if (ot) hwr_stats.b_tex++;
+        if (oc) hwr_stats.b_clut++;
+        if (ot || oc || ou) {
+            close_batch(); open_batch();
+        }
     }
     if (!snapped && !take_snapshot()) return 0;
+    if (mode == 3 && bmap_overlaps(fb_dirty, fbx0, fby0, fbx1, fby1, tx, ty, tw, th)) {
+        hwr_stats.m3_fb_hits++;
+        if (dev->sync_fb) {
+            if (nops || nsv) {
+                submit();
+                bmap_clear(batch_dirty, &bx0, &by0, &bx1, &by1);
+                bmap_clear(up_dirty, &upx0, &upy0, &upx1, &upy1);
+            }
+            dev->sync_fb(dev, fbx0, fby0, fbx1, fby1);
+            bmap_clear(fb_dirty, &fbx0, &fby0, &fbx1, &fby1);
+        }
+    }
     return 1;
 }
 
@@ -478,10 +563,8 @@ static void grow_bbox(const pv *p, int n, const int *sc)
     int x0 = pb[0], y0 = pb[1], x1 = pb[2], y1 = pb[3];
     (void)p; (void)n; (void)sc;
     if (x1 <= x0 || y1 <= y0) return;
-    if (x0 < bx0) bx0 = x0;
-    if (y0 < by0) by0 = y0;
-    if (x1 > bx1) bx1 = x1;
-    if (y1 > by1) by1 = y1;
+    bmap_mark(batch_dirty, &bx0, &by0, &bx1, &by1, x0, y0, x1, y1);
+    bmap_mark(fb_dirty, &fbx0, &fby0, &fbx1, &fby1, x0, y0, x1, y1);
 }
 
 /* texture parameters into tmpl; returns texture-page area actually sampled */
@@ -1123,7 +1206,7 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
     if (s1) sprite_sample_shift(t, nt, sdx, sdy); else ps1_sample_shift(t, nt, tex, gour);
     { unsigned long long q = PG_TB(); hwr_poly_t_shift += q - pt1; pt1 = q; }
     tex_setup(tex, raw, cx, cy, umin, umax, vmin, vmax, ta, ca);
-    if (!prepare(tex, ta[0], ta[1], ta[2], ta[3], ca[0], ca[1], ca[2])) { hwr_poly_t_all += PG_TB() - pt0; return; }
+    if (!prepare(tex, tmpl.mode, ta[0], ta[1], ta[2], ta[3], ca[0], ca[1], ca[2])) { hwr_poly_t_all += PG_TB() - pt0; return; }
     if (!mask_prepare(t, nt, sc)) { hwr_poly_t_all += PG_TB() - pt0; return; }
     { unsigned long long q = PG_TB(); hwr_poly_t_setup += q - pt1; pt1 = q; }
     pg_poly = pg;
@@ -1168,7 +1251,7 @@ static void do_fill(const uint32_t *l, const uint32_t *end)
     if (!w || !h) return;
     sc[0] = x; sc[1] = y; sc[2] = x + w > 1024 ? 1024 : x + w; sc[3] = y + h > 512 ? 512 : y + h;
     tex_setup(0, 0, 0, 0, 0, 0, 0, 0, ta, ca);
-    if (!prepare(0, 0, 0, 0, 0, 0, 0, 0)) return;
+    if (!prepare(0, tmpl.mode, 0, 0, 0, 0, 0, 0, 0)) return;
     memset(q, 0, sizeof q);
     for (i = 0; i < 6; i++) {
         static const int qx[6] = { 0, 1, 0, 1, 0, 1 }, qy[6] = { 0, 0, 1, 0, 1, 1 };
@@ -1194,7 +1277,7 @@ static void do_line(const uint32_t *l, const uint32_t *end)
     pv prev, cur;
     if (l + 1 >= end || !scissor(sc)) return;
     tex_setup(0, 0, 0, 0, 0, 0, 0, 0, ta, ca);
-    if (!prepare(0, 0, 0, 0, 0, 0, 0, 0)) return;
+    if (!prepare(0, tmpl.mode, 0, 0, 0, 0, 0, 0, 0)) return;
     memset(&prev, 0, sizeof prev);
     colour(&prev, w0);
     { uint32_t xy = le32(l + 1); prev.x = (s11f(xy) + st.oxf); prev.y = (s11f(xy >> 16) + st.oyf); }
@@ -1251,7 +1334,7 @@ static void do_rect(const uint32_t *l, const uint32_t *end)
         int ua = st.flipx ? u0 - w + 1 : u0, va = st.flipy ? v0 - h + 1 : v0, uw = w, vh = h;
         if (ua < 0 || va < 0) { ua = va = 0; uw = vh = 256; }    /* wraps below 0: whole page */
         tex_setup(tex, raw, cx, cy, ua, ua + uw - 1, va, va + vh - 1, ta, ca);
-        if (!prepare(tex, ta[0], ta[1], ta[2], ta[3], ca[0], ca[1], ca[2])) return;
+        if (!prepare(tex, tmpl.mode, ta[0], ta[1], ta[2], ta[3], ca[0], ca[1], ca[2])) return;
     }
     if (!mask_prepare(t, 6, sc)) return;
     cur_spr = tex && hwr_sprites_apart; /* a textured sprite */
@@ -1316,6 +1399,7 @@ void hwr_attach(hwr_dev *d, const uint16_t *v, void (*cb)(void))
     batch_open = 0; ndirty = 0; frame_snaps = frame_overflow = 0;
     memset(&hwr_stats, 0, sizeof hwr_stats);
     add_dirty(0, 0, 1024, 512);
+    bmap_mark(fb_dirty, &fbx0, &fby0, &fbx1, &fby1, 0, 0, 1024, 512);
 }
 
 void hwr_attach_vram(const uint16_t *v)
@@ -1323,6 +1407,7 @@ void hwr_attach_vram(const uint16_t *v)
     close_batch();
     vram = v;
     add_dirty(0, 0, 1024, 512);
+    bmap_mark(fb_dirty, &fbx0, &fby0, &fbx1, &fby1, 0, 0, 1024, 512);
 }
 
 void hwr_detach(void)

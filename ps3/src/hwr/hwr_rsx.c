@@ -74,6 +74,8 @@ static struct {
     u32 tgt_off, tgt_pitch, dep_off; volatile u32 *tgt;
     u8 *snap; u32 snap_off; u32 snap_seq[HWR_NSNAP]; int slot;
     u8 *nat; u32 nat_off;         /* native VRAM (full mode) */
+    u8 *tgt_read; u32 tgt_read_off; int tgt_read_ok; u32 fb_syncs;  /* lazy shadow of the upscaled target:
+                                     A8R8G8B8, so 15bpp draws can sample pixels drawn by earlier quads */
     u8 *ndep; u32 ndep_off;       /* its depth buffer (Z24S8: per-triangle depth, the stencil mask plane) */
     u8 *stg; u32 stg_off, spos;   /* upload staging ring (main memory) */
     u8 *rb, *rbdep; u32 rb_off, rbdep_off;   /* readback buffer (main memory, VRAM layout) */
@@ -85,6 +87,7 @@ static struct {
     /* program sets: [0] byte-decoding programs, [1] fast programs (texture unit decodes) */
     rsxVertexProgram *vps[2]; void *vpus[2];
     rsxProgramConst *vp_native[2];   /* the "native" constant (1 in the native pass) */
+    rsxProgramConst *vp_upsc[2];     /* "upsc": target pixels per native texel, for MODE=3 framebuffer sampling */
     int vp_cur;                   /* set of the loaded one (-1: unknown) */
     unsigned vp_epoch;            /* video_vp_epoch when it was loaded */
     /* program sets: [fast][filter][prog], filter 1 = bilinear (textured modes
@@ -291,6 +294,17 @@ static int alloc_once(void)
     rsxAddressToOffset(tgt, &R.tgt_off);
     rsxAddressToOffset(dep, &R.dep_off);
     rsxAddressToOffset(R.nat, &R.nat_off);
+    {   /* optional: the shadow texture that MODE=3 draws sample (lazy: filled by rsxr_sync_fb).
+           Soft-fail: without it, MODE=3 falls back to the native VRAM. */
+        void *tgt_read = rsxMemalign(4096, R.tgt_pitch * HWR_ROWS);
+        if (tgt_read) {
+            R.tgt_read = (u8 *)tgt_read;
+            rsxAddressToOffset(tgt_read, &R.tgt_read_off);
+        } else {
+            R.tgt_read = NULL; R.tgt_read_off = 0;
+            logf_("hwr: no memory for upscaled feedback buffer, MODE 3 uses native VRAM\n");
+        }
+    }
     rsxAddressToOffset(R.ndep, &R.ndep_off);
     memset(R.nat, 0, 1024 * 1024);
     if (gcmMapMainMemory(R.snap, HWR_NSNAP * HWR_SNAPSZ, &R.snap_off) != 0 ||
@@ -335,6 +349,7 @@ static int alloc_once(void)
         rsxVertexProgramGetUCode(R.vps[s], &R.vpus[s], &sz);
         R.vp_native[s] = rsxVertexProgramGetConst(R.vps[s], "native");
         if (!R.vp_native[s]) logf_("hwr: vertex program %d has no 'native' constant\n", s);
+        R.vp_upsc[s] = rsxVertexProgramGetConst(R.vps[s], "upsc");
         for (i = 0; i < HWR_NPROG; i++) {
             R.fps[s][0][i] = (rsxFragmentProgram *)fps[s][i];
             if (!(R.fps_off[s][0][i] = load_fp(R.fps[s][0][i], s ? "vram16" : "vram", s ? "vram8" : NULL,
@@ -377,7 +392,7 @@ static void set_surface(int native)
         sf.colorFormat = R.nat_one > 0 ? GCM_SURFACE_X1R5G5B5_O1R5G5B5 : GCM_SURFACE_X1R5G5B5_Z1R5G5B5;
         sf.colorLocation[0] = GCM_LOCATION_RSX; sf.colorOffset[0] = R.nat_off; sf.colorPitch[0] = 2048;
     } else {
-        sf.colorFormat = GCM_SURFACE_X8R8G8B8;
+        sf.colorFormat = GCM_SURFACE_A8R8G8B8;   /* alpha holds bit 15 (sampled by MODE=3 from R.tgt_read) */
         sf.colorLocation[0] = GCM_LOCATION_RSX; sf.colorOffset[0] = R.tgt_off; sf.colorPitch[0] = R.tgt_pitch;
     }
     for (i = 1; i < 4; i++) { sf.colorLocation[i] = GCM_LOCATION_RSX; sf.colorOffset[i] = 0; sf.colorPitch[i] = 64; }
@@ -414,6 +429,28 @@ static void set_surface(int native)
 static void bind_view(u32 unit, int view)
 {
     gcmTexture t;
+    if (view == 3) {   /* the upscaled framebuffer itself (R.tgt_read, filled by rsxr_sync_fb):
+                          MODE=3 draws sample pixels that were drawn by earlier quads */
+        memset(&t, 0, sizeof t);
+        t.format = GCM_TEXTURE_FORMAT_A8R8G8B8 | GCM_TEXTURE_FORMAT_LIN | GCM_TEXTURE_FORMAT_NRM;
+        t.mipmap = 1; t.dimension = GCM_TEXTURE_DIMS_2D; t.cubemap = GCM_FALSE;
+        t.remap = ((GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
+                   (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_G_SHIFT) |
+                   (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_R_SHIFT) |
+                   (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_A_SHIFT) |
+                   (GCM_TEXTURE_REMAP_COLOR_B << GCM_TEXTURE_REMAP_COLOR_B_SHIFT) |
+                   (GCM_TEXTURE_REMAP_COLOR_G << GCM_TEXTURE_REMAP_COLOR_G_SHIFT) |
+                   (GCM_TEXTURE_REMAP_COLOR_R << GCM_TEXTURE_REMAP_COLOR_R_SHIFT) |
+                   (GCM_TEXTURE_REMAP_COLOR_A << GCM_TEXTURE_REMAP_COLOR_A_SHIFT));
+        t.width = (u16)(1024 * R.SX); t.height = (u16)((int)(512.f * R.SY + 0.5f)); t.depth = 1;
+        t.location = GCM_LOCATION_RSX; t.pitch = R.tgt_pitch; t.offset = R.tgt_read_off;
+        rsxLoadTexture(rsx_ctx, unit, &t);
+        rsxTextureControl(rsx_ctx, unit, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
+        rsxTextureFilter(rsx_ctx, unit, 0, GCM_TEXTURE_NEAREST, GCM_TEXTURE_NEAREST, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+        rsxTextureWrapMode(rsx_ctx, unit, GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE,
+                           GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+        return;
+    }
     u32 c = view == 2 ? GCM_TEXTURE_REMAP_COLOR_B : 0;
     memset(&t, 0, sizeof t);
     t.format = (view == 0 ? GCM_TEXTURE_FORMAT_A8R8G8B8 : view == 1 ? GCM_TEXTURE_FORMAT_A1R5G5B5 : GCM_TEXTURE_FORMAT_B8) |
@@ -529,7 +566,12 @@ static void use_prog(int p, int filt, signed char *bound, signed char *boundf)
     int f = R.fast, base = p & 7, a, b, lin = 0;
     a = R.ua[f][filt][p]; b = R.ub[f][filt][p];
     rsxLoadFragmentProgramLocation(rsx_ctx, R.fps[f][filt][p], R.fps_off[f][filt][p], GCM_LOCATION_RSX);
-    if (a >= 0 && a < 16 && bound[a] != (f ? 1 : 0)) { bound[a] = (signed char)(f ? 1 : 0); bind_view((u32)a, bound[a]); boundf[a] = 0; }
+    /* MODE=3 in the upscaled pass (fast programs) samples the framebuffer copy,
+       view 3; its own texture units otherwise hold the native VRAM views. */
+    {
+        int v = (f && !R.draw_native && !self_testing && R.tgt_read_ok && (base == 3 || base == 7)) ? 3 : (f ? 1 : 0);
+        if (a >= 0 && a < 16 && bound[a] != v) { bound[a] = (signed char)v; bind_view((u32)a, v); boundf[a] = 0; }
+    }
     if (b >= 0 && b < 16 && bound[b] != 2) { bound[b] = 2; bind_view((u32)b, 2); boundf[b] = 0; }
     lin = filt == 2 && f && (base == 3 || base == 7);
     if (a >= 0 && a < 16 && boundf[a] != lin) {
@@ -554,7 +596,7 @@ static int op_bit15(const hwr_op *o)
     if (o->prog >= HWR_PROG_SELF || b == 4) return 0;
     if (!o->mset && (b == 0 || o->pass == 1)) return 0;
     if (o->blend == HWR_BLEND_NONE || R.fix_blend) return 1;
-    return o->mset || R.mask_used ? 2 : 0;
+    return 0;   /* the self copy is broken on some consoles: no HWR_PROG_SELF */
 }
 
 /* the stencil-only draws for the STP bits of opaque textured ops (see draw_ops) */
@@ -607,6 +649,11 @@ static void draw_ops(const hwr_op *ops, int nops, int native)
             R.vp_loaded = 1; R.vp_cur = R.fast; R.vp_epoch = video_vp_epoch;
         }
         if (R.vp_native[R.fast]) rsxSetVertexProgramParameter(rsx_ctx, R.vps[R.fast], R.vp_native[R.fast], nv);
+        if (R.vp_upsc[R.fast]) {
+            float up[4] = { (!native && !self_testing && R.tgt_read_ok) ? (float)R.SX : 1.f,
+                            (!native && !self_testing && R.tgt_read_ok) ? R.SY : 1.f, 0.f, 0.f };
+            rsxSetVertexProgramParameter(rsx_ctx, R.vps[R.fast], R.vp_upsc[R.fast], up);
+        }
     }
     R.nat_one = native ? 0 : -1;
     set_surface(native);
@@ -1126,6 +1173,110 @@ static void rsx_copy2(u8 dst_loc, u32 dst_off, u32 ddep_off, u8 src_loc, u32 src
     rsxSetColorMask(rsx_ctx, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
 }
 
+/* Make a framebuffer rect (native coords, exclusive end) of the upscaled target
+   current for the MODE=3 programs: copy R.tgt into its shadow texture R.tgt_read.
+   A barrier before the copy makes the target draws visible to it, a barrier
+   after makes the copy visible to the following primitive's texture fetches.
+   Only enabled after the full self-test has verified the path. */
+static void rsxr_sync_fb(hwr_dev *d, int x0, int y0, int x1, int y1)
+{
+    int WI = 1024 * R.SX, HI = (int)(512.f * R.SY + 0.5f);
+    int ux0, ux1, uy0, uy1, i;
+    u32 vbase;
+    gcmSurface sf; gcmTexture t;
+    int lite = pgxp_on();
+    float *q;
+    if (R.dead || !R.tgt_read_off || !R.tgt_read_ok) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > 1024) x1 = 1024;
+    if (y1 > 512) y1 = 512;
+    if (x1 <= x0 || y1 <= y0) return;
+    ux0 = x0 * R.SX; ux1 = x1 * R.SX;
+    uy0 = (int)floorf((float)y0 * R.SY); uy1 = (int)ceilf((float)y1 * R.SY);
+    if (ux0 < 0) ux0 = 0;
+    if (uy0 < 0) uy0 = 0;
+    if (ux1 > WI) ux1 = WI;
+    if (uy1 > HI) uy1 = HI;
+    if (ux1 <= ux0 || uy1 <= uy0) return;
+    rsxr_snapshot(d, NULL);     /* target drawing so far -> the copy */
+    if (!ring_sync(lite)) return;
+    if (lite) {
+        if (R.mpos + 96 > HWR_VMISC) {
+            R.seq++;
+            rsxSetWriteBackendLabel(rsx_ctx, HWR_LABEL, R.seq);
+            if (!wait_seq(R.seq)) return;
+            R.mpos = 0;
+        }
+        vbase = R.vring_off + HWR_VMAIN + R.mpos;
+        R.mpos = (R.mpos + 96 + 127) & ~127u;
+    } else {
+        if (R.vpos + 96 > HWR_VRING) { if (!wait_seq(R.seq)) return; R.vpos = 0; }
+        vbase = R.vring_off + R.vpos;
+        R.vpos = (R.vpos + 96 + 127) & ~127u;
+    }
+    {
+        float X0 = ux0 * 2.f / WI - 1.f, X1 = ux1 * 2.f / WI - 1.f;
+        float Y0 = 1.f - uy0 * 2.f / HI, Y1 = 1.f - uy1 * 2.f / HI;
+        float u0 = (float)ux0 / WI, u1 = (float)ux1 / WI;
+        float v0 = (float)uy0 / HI, v1 = (float)uy1 / HI;
+        float v[24] = { X0, Y0, u0, v0, 0.f, 0.f,   X1, Y0, u1, v0, 0.f, 0.f,
+                        X0, Y1, u0, v1, 0.f, 0.f,   X1, Y1, u1, v1, 0.f, 0.f };
+        q = (float *)(R.vring + vbase - R.vring_off);
+        memcpy(q, v, sizeof v);
+    }
+    video_flush_cpu_writes(q, 96);
+    memset(&sf, 0, sizeof sf);
+    sf.colorFormat = GCM_SURFACE_A8R8G8B8; sf.colorTarget = GCM_SURFACE_TARGET_0;
+    sf.colorLocation[0] = GCM_LOCATION_RSX; sf.colorOffset[0] = R.tgt_read_off; sf.colorPitch[0] = R.tgt_pitch;
+    for (i = 1; i < 4; i++) { sf.colorLocation[i] = GCM_LOCATION_RSX; sf.colorOffset[i] = 0; sf.colorPitch[i] = 64; }
+    sf.depthFormat = GCM_SURFACE_ZETA_Z24S8; sf.depthLocation = GCM_LOCATION_RSX;
+    sf.depthOffset = R.dep_off; sf.depthPitch = R.tgt_pitch;
+    sf.type = GCM_SURFACE_TYPE_LINEAR; sf.antiAlias = GCM_SURFACE_CENTER_1;
+    sf.width = WI; sf.height = HI;
+    rsxSetSurface(rsx_ctx, &sf);
+    {
+        float scale[4] = { WI * 0.5f, HI * -0.5f, 0.5f, 0.0f }, offs[4] = { WI * 0.5f, HI * 0.5f, 0.5f, 0.0f };
+        rsxSetViewport(rsx_ctx, 0, 0, WI, HI, 0.0f, 1.0f, scale, offs);
+    }
+    rsxSetScissor(rsx_ctx, ux0, uy0, ux1 - ux0, uy1 - uy0);
+    rsxSetColorMask(rsx_ctx, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
+    rsxSetDitherEnable(rsx_ctx, GCM_FALSE);
+    rsxSetBlendEnable(rsx_ctx, GCM_FALSE);
+    rsxSetDepthTestEnable(rsx_ctx, GCM_FALSE);
+    rsxSetAlphaTestEnable(rsx_ctx, GCM_FALSE);
+    rsxSetStencilTestEnable(rsx_ctx, GCM_FALSE);
+    rsxSetCullFaceEnable(rsx_ctx, GCM_FALSE);
+    memset(&t, 0, sizeof t);
+    t.format = GCM_TEXTURE_FORMAT_A8R8G8B8 | GCM_TEXTURE_FORMAT_LIN | GCM_TEXTURE_FORMAT_NRM;
+    t.mipmap = 1; t.dimension = GCM_TEXTURE_DIMS_2D; t.cubemap = GCM_FALSE;
+    t.remap = ((GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
+               (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_G_SHIFT) |
+               (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_R_SHIFT) |
+               (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_A_SHIFT) |
+               (GCM_TEXTURE_REMAP_COLOR_B << GCM_TEXTURE_REMAP_COLOR_B_SHIFT) |
+               (GCM_TEXTURE_REMAP_COLOR_G << GCM_TEXTURE_REMAP_COLOR_G_SHIFT) |
+               (GCM_TEXTURE_REMAP_COLOR_R << GCM_TEXTURE_REMAP_COLOR_R_SHIFT) |
+               (GCM_TEXTURE_REMAP_COLOR_A << GCM_TEXTURE_REMAP_COLOR_A_SHIFT));
+    t.width = (u16)WI; t.height = (u16)HI; t.depth = 1;
+    t.location = GCM_LOCATION_RSX; t.pitch = R.tgt_pitch; t.offset = R.tgt_off;
+    rsxLoadTexture(rsx_ctx, R.fblit_unit, &t);
+    rsxTextureControl(rsx_ctx, R.fblit_unit, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
+    rsxTextureFilter(rsx_ctx, R.fblit_unit, 0, GCM_TEXTURE_NEAREST, GCM_TEXTURE_NEAREST, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+    rsxTextureWrapMode(rsx_ctx, R.fblit_unit, GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE,
+                       GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+    rsxInvalidateVertexCache(rsx_ctx);
+    rsxLoadVertexProgram(rsx_ctx, R.qvp, R.qvpu);
+    R.vp_loaded = 0;
+    rsxLoadFragmentProgramLocation(rsx_ctx, R.fblit, R.fblit_off, GCM_LOCATION_RSX);
+    rsxBindVertexArrayAttrib(rsx_ctx, GCM_VERTEX_ATTRIB_POS,  0, vbase,      24, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
+    rsxBindVertexArrayAttrib(rsx_ctx, GCM_VERTEX_ATTRIB_TEX0, 0, vbase + 8,  24, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
+    rsxBindVertexArrayAttrib(rsx_ctx, GCM_VERTEX_ATTRIB_TEX1, 0, vbase + 16, 24, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
+    rsxDrawVertexArray(rsx_ctx, GCM_TYPE_TRIANGLE_STRIP, 0, 4);
+    rsxr_snapshot(d, NULL);     /* copy -> the following primitive's texture fetches */
+    R.fb_syncs++;
+}
+
 static void rsx_copy(u8 dst_loc, u32 dst_off, u32 ddep_off, u8 src_loc, u32 src_off, int src_h, int src_row0,
                      int x, int y, int w, int h, int exact)
 {
@@ -1584,6 +1735,50 @@ static int self_test_(int full)
             for (i = 0; i < 8; i++) cv[16 * 1024 + i] = 0;
             upload_part(0, 16, 8, 1);
         }
+        if (R.tgt_read_off) {
+            /* MODE 3 in the upscaled pass samples R.tgt_read instead of the native
+               VRAM. Draw a known colour into the target, sync that rect into the
+               shadow, then copy it back with a 15-bit quad: the destination must
+               match the source exactly, alpha (bit 15) included. */
+            hwr_vtx fv[12]; hwr_op fo[2];
+            int fbad = 0, px;
+            u32 src, dst;
+            float qx[6] = { 0, 1, 0, 1, 0, 1 }, qy[6] = { 0, 0, 1, 0, 1, 1 };
+            R.tgt_read_ok = 1; self_testing = 0;   /* let use_prog bind view 3 and set upsc */
+            memset(fv, 0, sizeof fv); memset(fo, 0, sizeof fo);
+            for (i = 0; i < 12; i++) {
+                hwr_vtx *o = &fv[i];
+                int second = i >= 6;
+                o->x = 8 * qx[i % 6]; o->y = (second ? 18 : 17) + qy[i % 6];
+                o->u = 8 * qx[i % 6]; o->v = qy[i % 6];
+                o->r = second ? 128 : 0x20; o->g = second ? 128 : 0x40; o->b = second ? 128 : 0x60;
+                o->tpx = 0; o->tpy = second ? 17 : 0; o->cx = 0; o->cy = 0;
+                o->mode = second ? 3 : 0; o->raw = 1;
+                o->a = second ? 0 : 1;          /* alpha must come from the framebuffer */
+                o->umin = 0; o->vmin = 0; o->umax = 255; o->vmax = 255;
+            }
+            for (i = 0; i < 2; i++) {
+                fo[i].blend = HWR_BLEND_NONE; fo[i].prog = i ? 3 : 0; fo[i].sprite = 0;
+                fo[i].sx0 = 0; fo[i].sy0 = 0; fo[i].sx1 = 1024; fo[i].sy1 = 512;
+                fo[i].first = 0; fo[i].count = 6;
+            }
+            fo[0].mset = 1;
+            px = 4 * R.SX + R.SX / 2;
+            rsxr_submit(&R.base, fo, 1, fv, 6);
+            rsxr_sync_fb(&R.base, 0, 17, 8, 18);
+            rsxr_submit(&R.base, fo + 1, 1, fv + 6, 6);
+            if (!drain()) { R.tgt_read_ok = 0; self_testing = 1; return 1; }
+            src = R.tgt[(int)(17.5f * R.SY) * (R.tgt_pitch / 4) + px];
+            dst = R.tgt[(int)(18.5f * R.SY) * (R.tgt_pitch / 4) + px];
+            if (dst != src || (dst >> 24) != 0xff) {
+                logf_("hwr self-test: upscaled feedback: row 17 %08x, row 18 %08x\n", src, dst);
+                fbad = 1;
+            }
+            R.tgt_read_ok = !fbad;
+            self_testing = 1;
+            logf_("hwr self-test (full mode): upscaled feedback (MODE 3 -> R.tgt_read): %s\n",
+                  R.tgt_read_ok ? "OK" : "failed, using native VRAM");
+        }
     }
     if (!bad_total) logf_("hwr self-test (%s mode): all paths match the PS1\n", full ? "full" : "hybrid");
     return bad_total;
@@ -1739,6 +1934,7 @@ static void start(void)
     R.base.snapshot = rsxr_snapshot; R.base.submit = rsxr_submit; R.base.present = rsxr_present;
     R.base.vtx_area = rsxr_vtx_area;
     R.cpu_waits = R.syncs_in = R.syncs_out = 0; R.sync_ticks = 0; gpu_copies = 0;
+    R.fb_syncs = 0;
     R.mask_used = R.mask_resync = R.base.mask_stencil = 0;
     R.cpu_read = 0; R.shadow = 0; R.read_n = 0;
     if (!tested) {
@@ -1760,15 +1956,22 @@ static void start(void)
         if (R.dead) return;
     }
     R.base.full = R.full_ok;
+    R.base.sync_fb = (R.base.full && R.fast && R.tgt_read_ok) ? rsxr_sync_fb : NULL;
     /* start from a black target */
     set_surface(0);
     rsxSetScissor(rsx_ctx, 0, 0, 1024 * R.SX, (int)(512.f * R.SY + 0.5f));
     rsxSetClearColor(rsx_ctx, 0);
-    rsxClearSurface(rsx_ctx, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A);
+    rsxSetClearDepthStencil(rsx_ctx, 0);
+    rsxClearSurface(rsx_ctx, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A | GCM_CLEAR_Z | GCM_CLEAR_S);
     if (R.base.full) {
         /* the software renderer drew everything so far */
         if (!drain()) return;
         sync_rect(0, 0, 1024, 512, 1);
+        /* the native surface's mask plane must start empty too */
+        set_surface(1);
+        rsxSetScissor(rsx_ctx, 0, 0, 1024, 512);
+        rsxClearSurface(rsx_ctx, GCM_CLEAR_Z | GCM_CLEAR_S);
+        set_surface(0);
         memset(drawn, 0, sizeof drawn);
     }
     hwr_attach(&R.base, gpulib_get_vram(), NULL);
@@ -1782,8 +1985,9 @@ static void start(void)
     gpu_frontend_hooks.present = present_hook;
     R.on = 1;
     /* the self-test ran at the first game start, maybe into another game's log */
-    logf_("hwr: self-test: full mode %s, bit 15 %s, %s programs\n", R.full_ok ? "passed" : "FAILED",
-          !R.full_ok ? "-" : R.bit15 ? "kept" : "NOT kept (failed its test)", R.fast ? "fast" : "byte-decoding");
+    logf_("hwr: self-test: full mode %s, bit 15 %s, %s programs, upscaled fb %s\n", R.full_ok ? "passed" : "FAILED",
+          !R.full_ok ? "-" : R.bit15 ? "kept" : "NOT kept (failed its test)", R.fast ? "fast" : "byte-decoding",
+          R.tgt_read_ok ? "OK" : (R.tgt_read_off ? "FAILED" : "OOM"));
     logf_("hwr: GPU renderer on, %dx wide, %gx tall (%dx%d), %s mode\n", R.SX, R.SY, 1024 * R.SX, (int)(512.f * R.SY + 0.5f),
           R.base.full ? (R.check ? "full, with the VRAM check (software renderer draws too)" : "full (the RSX draws everything)")
                       : "hybrid (software renderer + RSX)");
@@ -1841,7 +2045,8 @@ static void log_stats(void)
         hwr_pgxp_polys = hwr_pgxp_misses = hwr_pgxp_persp = hwr_pgxp_flat = hwr_pgxp_misfit = hwr_pgxp_alone = hwr_pgxp_amb = 0;
     }
     if (R.base.full)
-        logf_("hwr: VRAM syncs: %u CPU->RSX, %u RSX->CPU, %.1f ms total; %u VRAM copies done by the RSX\n", R.syncs_in, R.syncs_out,
+        logf_("hwr: VRAM syncs: %u CPU->RSX, %u RSX->CPU, %u fb-syncs (m3 %u, hits %u, tex-bar %u, clut-bar %u), %.1f ms total; %u VRAM copies done by the RSX\n",
+              R.syncs_in, R.syncs_out, R.fb_syncs, hwr_stats.m3_prims, hwr_stats.m3_fb_hits, hwr_stats.b_tex, hwr_stats.b_clut,
               R.sync_ticks * 1000.0 / (double)sysGetTimebaseFrequency(), gpu_copies);
     if (cfg.debug_log) {   /* per frame since the last line (submit, copy and waits are inside the commands) */
         static unsigned last_frames;
