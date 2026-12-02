@@ -13,7 +13,7 @@
 #define GAME_DIR APP_DIR "/configs"
 
 settings_t cfg = {
-    .dynarec = 1, .dynarec_thread = 0, .gpu_scale = 4, .gpu_res_target = 0, .filter = FILTER_SMOOTH, .texfilter = 0, .sprite_texfilter = 0, .aspect = ASPECT_4_3, .widescreen = 0,
+    .dynarec = 1, .dynarec_thread = 0, .gpu_scale = 4, .gpu_res_target = 0, .filter = FILTER_SMOOTH, .colour = COLOUR_NORMAL, .texfilter = 0, .sprite_texfilter = 0, .aspect = ASPECT_4_3, .widescreen = 0,
     .frameskip = 0, .dithering = 0, .show_fps = 1, .gpu_thread = 1, .stick_dpad = 1, .stick_buttons = 0, .analog = 1, .vibration = 1, .spu_mdec = 1, .spu_prio = 100, .audio_stretch = 1, .cpu_clock = 0, .low_latency = 0, .skip_intro = 0, .pal60 = 0, .boot_logo = 0, .speed_limit = 0, .debug_log = 0, .screen_w = 100, .screen_h = 100, .mc1_mode = 0, .mc2_mode = 2, .vmc_source = "", .mc1_shared = "", .mc2_shared = "", .last_dir = "", .cd_speed = 0, .cheat_enable = 0, .mc_swap = 0, .theme_shape = 0, .theme_cover = 0, .theme_color = 0, .color_brightness = 0, .color_contrast = 0, .color_saturation = 0, .color_temperature = 0, .color_gamma = 0, .color_sharpen = 0, .pgxp = 0, .pgxp_culling = 0, .pgxp_seam = 1, .bios_file = "",
 };
 
@@ -25,8 +25,9 @@ static const struct { const char *key; size_t off; int min, max, game; } ints[] 
     { "gpu_scale", F(gpu_scale), 0, 12, 1 },
     { "gpu_res_target", F(gpu_res_target), 0, 1200, 1 },
     { "filter", F(filter), 0, FILTER_COUNT - 1, 1 },
-    { "texfilter", F(texfilter), 0, 2, 1 },
-    { "sprite_texfilter", F(sprite_texfilter), 0, 2, 1 },
+    { "colour", F(colour), 0, COLOUR_COUNT - 1, 1 },
+    { "texfilter", F(texfilter), 0, 3, 1 },
+    { "sprite_texfilter", F(sprite_texfilter), 0, 3, 1 },
     { "aspect", F(aspect), 0, ASPECT_COUNT - 1, 1 },
     { "widescreen", F(widescreen), 0, 1, 1 },
     { "frameskip", F(frameskip), 0, 1, 1 },

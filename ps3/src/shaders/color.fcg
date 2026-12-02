@@ -13,7 +13,9 @@
    clamped colour, so a negative value can never reach pow. SHARPEN: cc_sharp
    0..1 (slider 0..10 x 0.1), unsharp mask from the four axis neighbours one
    texel away, runs BEFORE the correction; 0 is the sampled colour unchanged.
-   DITHER: with the PS1 dither pattern (dither.h), after the correction. */
+   DITHER: with the PS1 dither pattern (dither.h), after the correction.
+   Then the Colour setting's matrix (columns m0..m2, the identity for Normal;
+   see quad_clip and post.fcg), on the corrected colour. */
 #ifndef DITHER
 #define DITHER 0
 #endif
@@ -52,15 +54,21 @@ float4 sharp_sample(float4 c, float2 uv, float2 texel, sampler2D tex)
       + tex2D(tex, uv + float2( texel.x, 0.0f)).rgb;
     return float4(c.rgb + cc_sharp * (c.rgb - n * 0.25f), c.a);
 }
+float4 colour(float4 c, float4 m0, float4 m1, float4 m2)
+{
+    return float4(saturate(m0.xyz * c.r + m1.xyz * c.g + m2.xyz * c.b), c.a);
+}
 #if DITHER
 #include "dither.h"
-half4 main(float2 uv : TEXCOORD0, float2 texel : TEXCOORD1, float2 native : TEXCOORD4, uniform sampler2D tex) : COLOR
+half4 main(float2 uv : TEXCOORD0, float2 texel : TEXCOORD1, float2 native : TEXCOORD4,
+           float4 m0 : TEXCOORD5, float4 m1 : TEXCOORD6, float4 m2 : TEXCOORD7, uniform sampler2D tex) : COLOR
 {
-    return dither5((half4)cc_correct(sharp_sample((float4)h4tex2D(tex, uv), uv, texel, tex)), native);
+    return dither5((half4)colour(cc_correct(sharp_sample((float4)h4tex2D(tex, uv), uv, texel, tex)), m0, m1, m2), native);
 }
 #else
-float4 main(float2 uv : TEXCOORD0, float2 texel : TEXCOORD1, uniform sampler2D tex) : COLOR
+float4 main(float2 uv : TEXCOORD0, float2 texel : TEXCOORD1,
+            float4 m0 : TEXCOORD5, float4 m1 : TEXCOORD6, float4 m2 : TEXCOORD7, uniform sampler2D tex) : COLOR
 {
-    return cc_correct(sharp_sample(tex2D(tex, uv), uv, texel, tex));
+    return colour(cc_correct(sharp_sample(tex2D(tex, uv), uv, texel, tex)), m0, m1, m2);
 }
 #endif
