@@ -435,7 +435,11 @@ static void text_fit(int x, int y, const char *s, uint32_t argb)
 }
 
 /* ---------------- settings ---------------- */
-static const char *filter_names[] = { "Sharp (nearest)", "Smooth (bilinear)", "FXAA (RSX)", "Smoothing on SPUs" };
+static const char *filter_names[] = { "Sharp (nearest)", "Smooth (bilinear)", "FXAA (RSX)", "Smoothing on SPUs", "Sharp bilinear" };
+/* menu order of the FILTER_* values */
+static const int filter_order[] = { FILTER_SHARP, FILTER_SHARP_BILINEAR, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU };
+/* texfilter / sprite_texfilter values */
+static const char *texf_names[] = { "Nearest", "Bilinear", "Bilinear (Performance)", "Sharp bilinear" };
 static const char *aspect_names[] = { "4:3", "Stretch to screen", "14:9", "Zoom 14:9", "Zoom 16:9" };
 /* menu order of the ASPECT_* values */
 static const int aspect_order[] = { ASPECT_4_3, ASPECT_14_9, ASPECT_ZOOM_14_9, ASPECT_ZOOM, ASPECT_FULL };
@@ -444,7 +448,7 @@ typedef struct { const char *label; const char *help; } item_t;
 static const item_t settings_items[] = {
     { "CPU", "Dynarec is much faster. 2 threads is experimental and can freeze some games." },
     { "Renderer", "Software (native): the core's own renderer. Software (SPU): polygons are drawn by the Cell's SPUs (sprites, tiles, lines and texture-window primitives stay on the PPU). RSX: draws 3D at higher resolution on the PS3 GPU (experimental)." },
-    { "Texture filter", "Nearest / Bilinear (manual, all modes) / Bilinear (Performance: hardware 15-bit, manual CLUT). RSX only, upscaled pass only. Native VRAM stays nearest." },
+    { "Texture filter", "Nearest / Bilinear (manual, all modes) / Bilinear (Performance: hardware 15-bit, manual CLUT) / Sharp bilinear (texels stay square, only their edges smoothed). RSX only, upscaled pass only. Native VRAM stays nearest." },
     { "Sprite filter", "Texture filter for sprites (textured GP0 sprites and axis-aligned textured polygons). Nearest keeps small sprites, particles and HUD icons crisp. Same modes as Texture filter. RSX only, upscaled pass only." },
     { "Picture filter", "How the picture is scaled to your TV." },
     { "Aspect ratio", "Zoom keeps the PS1 shape and crops the top and bottom." },
@@ -604,8 +608,8 @@ static void setting_value(int i, char *b, size_t n)
             else snprintf(b, n, "%s", name);
         } else snprintf(b, n, "Software (native)");
         break;
-    case 2: snprintf(b, n, "%s", cfg.texfilter == 2 ? "Bilinear (Performance)" : cfg.texfilter ? "Bilinear" : "Nearest"); break;
-    case 3: snprintf(b, n, "%s", cfg.sprite_texfilter == 2 ? "Bilinear (Performance)" : cfg.sprite_texfilter ? "Bilinear" : "Nearest"); break;
+    case 2: snprintf(b, n, "%s", texf_names[cfg.texfilter]); break;
+    case 3: snprintf(b, n, "%s", texf_names[cfg.sprite_texfilter]); break;
     case 4: snprintf(b, n, "%s", filter_names[cfg.filter]); break;
     case 5: snprintf(b, n, "%s", cfg.widescreen ? "16:9 (Widescreen)" : aspect_names[cfg.aspect]); break;
     case 6: snprintf(b, n, "%s", cfg.widescreen ? "On (16:9)" : "Off"); break;
@@ -757,9 +761,14 @@ static void setting_change_(int i, int dir, int in_game)
         cfg.gpu_scale = order[k];
         break;
     }
-    case 2: cfg.texfilter = (cfg.texfilter + (dir > 0 ? 1 : 2)) % 3; break;
-    case 3: cfg.sprite_texfilter = (cfg.sprite_texfilter + (dir > 0 ? 1 : 2)) % 3; break;
-    case 4: cfg.filter = (cfg.filter + (dir > 0 ? 1 : FILTER_COUNT - 1)) % FILTER_COUNT; break;
+    case 2: cfg.texfilter = (cfg.texfilter + (dir > 0 ? 1 : 3)) % 4; break;
+    case 3: cfg.sprite_texfilter = (cfg.sprite_texfilter + (dir > 0 ? 1 : 3)) % 4; break;
+    case 4: {
+        int k = 0, n = (int)(sizeof filter_order / sizeof filter_order[0]);
+        while (k < n - 1 && filter_order[k] != cfg.filter) k++;
+        cfg.filter = filter_order[(k + (dir > 0 ? 1 : n - 1)) % n];
+        break;
+    }
     case 5: {   /* (Widescreen on: shown 16:9 whatever this says, see video.c; kept for when it is off) */
         int k = 0, n = (int)(sizeof aspect_order / sizeof aspect_order[0]);
         if (cfg.widescreen) break;

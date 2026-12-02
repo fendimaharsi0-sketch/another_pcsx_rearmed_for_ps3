@@ -4,7 +4,9 @@
  * bit 15 set: the fix-up for blended draws, see hwr_rsx.c); -DTWIN=1 adds the PS1
  * texture window; -DMCHK=1 the mask check: pixels whose bit 15 is set in the
  * native VRAM are not drawn (uv.zw = the native position).
- * -DFILT=1 (textured modes 1..3 only, prototype): bilinear texture filtering.
+ * -DFILT=1 (textured modes 1..3 only, prototype): bilinear texture filtering;
+ * with -DSHARP=1 sharp bilinear: the same taps, weighted to blend only near
+ * the edge between two taps (filt_fr).
  * -DPERF=1 (mode 3 only, fast path only): "Bilinear (Performance)" — the RSX
  * texture unit does the bilinear interpolation (hardware LINEAR) for 15-bit
  * direct textures, 1 fetch instead of the manual 4 taps. The backend selects
@@ -53,6 +55,9 @@
 #endif
 #ifndef PERF
 #define PERF 0
+#endif
+#ifndef SHARP
+#define SHARP 0
 #endif
 
 float wrapf(float a, float m) { return a - m * floor(a / m); }
@@ -136,6 +141,25 @@ float2 texel_slow(sampler2D vram, float4 t1, float u, float v)
     return rd16(vram, tpx + u, y);
 #else
     return float2(0.0f, 0.0f);
+#endif
+}
+#endif
+
+#if FILT
+/* the weight of the second tap along each axis: fr (0..1 from the first tap's
+   centre to the second's) as it is for bilinear, or for sharp bilinear (SHARP)
+   squeezed into a zone w taps wide around the edge between them, so tap centres
+   stay flat and only their edges are smoothed. p: the sample position in taps.
+   w: half a tap, but at least 4/3 screen pixels (texels per screen pixel from the
+   screen-space derivatives; at 2x a half-texel zone ends exactly at the pixel
+   centres, the same as nearest); up to w = 1 (minified textures: plain bilinear) */
+float2 filt_fr(float2 fr, float2 p)
+{
+#if SHARP
+    float2 w = clamp((abs(ddx(p)) + abs(ddy(p))) * (4.0f / 3.0f), 0.5f, 1.0f);
+    return saturate((fr - 0.5f) / w + 0.5f);
+#else
+    return fr;
 #endif
 }
 #endif
@@ -301,9 +325,9 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
                                  dot(s01, half4(1.0h, 1.0h, 1.0h, 1.0h)),
                                  dot(s11, half4(1.0h, 1.0h, 1.0h, 1.0h))));
 #if MODE == 3
-    float2 fr = frac(pu - 0.5f);
+    float2 fr = filt_fr(frac(pu - 0.5f), pu);
 #else
-    float2 fr = frac(uv.xy - 0.5f);
+    float2 fr = filt_fr(frac(uv.xy - 0.5f), uv.xy);
 #endif
     float4 w = float4((1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
                       (1.0f - fr.x) * fr.y, fr.x * fr.y);
@@ -409,7 +433,8 @@ float4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2
        never interpolated. Returns directly; the nearest code below is skipped. */
     float pu = wrapf(uv.x, 256.0f), pv = wrapf(uv.y, 256.0f);
     float bu = floor(pu - 0.5f), bv = floor(pv - 0.5f);
-    float fu = pu - 0.5f - bu, fv = pv - 0.5f - bv;
+    float2 ff = filt_fr(float2(pu - 0.5f - bu, pv - 0.5f - bv), uv.xy);
+    float fu = ff.x, fv = ff.y;
     float4 taps = clamp(float4(bu, bv, bu + 1.0f, bv + 1.0f),
                         float4(floor(lim.x + 0.5f), floor(lim.y + 0.5f), floor(lim.x + 0.5f), floor(lim.y + 0.5f)),
                         float4(floor(lim.z + 0.5f), floor(lim.w + 0.5f), floor(lim.z + 0.5f), floor(lim.w + 0.5f)));

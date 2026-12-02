@@ -67,16 +67,20 @@ fpc() {
   cgcomp -f "$1" "$2" >/dev/null
 }
 cgcomp -v src/shaders/quad.vcg "$GEN/quad.vpo" >/dev/null
-for v in "blit 0 0 blit" "blit 1 0 blitd" "fxaa 0 0 fxaa" "fxaa 1 0 fxaad" "fxaa 0 1 fxaaf" "fxaa 1 1 fxaafd" "color 0 0 color" "color 1 0 colord"; do
+# (SHARP: the sharp bilinear picture filter)
+for v in "blit 0 0 0 blit" "blit 1 0 0 blitd" "blit 0 0 1 sharp" "blit 1 0 1 sharpd" \
+         "fxaa 0 0 0 fxaa" "fxaa 1 0 0 fxaad" "fxaa 0 1 0 fxaaf" "fxaa 1 1 0 fxaafd" "color 0 0 0 color" "color 1 0 0 colord"; do
   set -- $v
-  cpp -P -DDITHER=$2 -DFXAA_FLOAT=$3 -Isrc/shaders src/shaders/$1.fcg >"$GEN/$4.fcg"
-  fpc "$GEN/$4.fcg" "$GEN/$4.fpo"
+  cpp -P -DDITHER=$2 -DFXAA_FLOAT=$3 -DSHARP=$4 -Isrc/shaders src/shaders/$1.fcg >"$GEN/$5.fcg"
+  fpc "$GEN/$5.fcg" "$GEN/$5.fpo"
 done
 {
     c_array "$GEN/quad.vpo" quad_vpo
     c_array "$GEN/blit.fpo" blit_fpo
     c_array "$GEN/fxaa.fpo" fxaa_fpo
     c_array "$GEN/blitd.fpo" blitd_fpo
+    c_array "$GEN/sharp.fpo" sharp_fpo
+    c_array "$GEN/sharpd.fpo" sharpd_fpo
     c_array "$GEN/fxaad.fpo" fxaad_fpo
     c_array "$GEN/fxaaf.fpo" fxaaf_fpo
     c_array "$GEN/fxaafd.fpo" fxaafd_fpo
@@ -102,17 +106,21 @@ for F in 0 1; do
     c_array "$GEN/hwr_$n.fpo" "hwr_${n}_fpo" >>"$GEN/shaders.h"
   done
 done
-# + bilinear variants (FILT=1, names ...b): textured modes 1..3 only, with and
-# without texture window and mask check, both program sets (24 programs).
+# + bilinear variants (FILT=1, names ...b) and sharp bilinear ones (FILT=1
+# SHARP=1, names ...s): textured modes 1..3 only, with and without texture
+# window and mask check, both program sets (24 programs each).
 # Flat/copy/self have no bilinear variant: hwr_rsx.c aliases them to nearest.
-for F in 0 1; do
-  for v in "1 0 0 f1b" "2 0 0 f2b" "3 0 0 f3b" "1 1 0 f1wb" "2 1 0 f2wb" "3 1 0 f3wb" \
-           "1 0 1 mf1b" "2 0 1 mf2b" "3 0 1 mf3b" "1 1 1 mf1wb" "2 1 1 mf2wb" "3 1 1 mf3wb"; do
-    set -- $v
-    n=$4; [ $F = 1 ] && n=f$4
-    cpp -P -DMODE=$1 -DTWIN=$2 -DMCHK=$3 -DFAST=$F -DFILT=1 src/shaders/hwr.fcg >"$GEN/hwr_$n.fcg"
-    fpc "$GEN/hwr_$n.fcg" "$GEN/hwr_$n.fpo"
-    c_array "$GEN/hwr_$n.fpo" "hwr_${n}_fpo" >>"$GEN/shaders.h"
+for S in "0 b" "1 s"; do
+  set -- $S; SH=$1; L=$2
+  for F in 0 1; do
+    for v in "1 0 0 f1" "2 0 0 f2" "3 0 0 f3" "1 1 0 f1w" "2 1 0 f2w" "3 1 0 f3w" \
+             "1 0 1 mf1" "2 0 1 mf2" "3 0 1 mf3" "1 1 1 mf1w" "2 1 1 mf2w" "3 1 1 mf3w"; do
+      set -- $v
+      n=$4$L; [ $F = 1 ] && n=f$n
+      cpp -P -DMODE=$1 -DTWIN=$2 -DMCHK=$3 -DFAST=$F -DFILT=1 -DSHARP=$SH src/shaders/hwr.fcg >"$GEN/hwr_$n.fcg"
+      fpc "$GEN/hwr_$n.fcg" "$GEN/hwr_$n.fpo"
+      c_array "$GEN/hwr_$n.fpo" "hwr_${n}_fpo" >>"$GEN/shaders.h"
+    done
   done
 done
 # + Performance variants (PERF=1, names ...p): fast mode 3 only, with and
