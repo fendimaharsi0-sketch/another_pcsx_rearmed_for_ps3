@@ -35,7 +35,10 @@ void watchdog_start(void);
 void watchdog_frame(void);      /* called once per presented frame */
 
 /* ---- config.c ---- */
-enum { FILTER_SHARP = 0, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU, FILTER_SHARP_BILINEAR, FILTER_CRT, FILTER_COUNT };   /* settings files: append only */
+enum { FILTER_SHARP = 0, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU, FILTER_SHARP_BILINEAR, FILTER_CRT,
+       FILTER_CRT_FLAT, FILTER_SCANLINES, FILTER_LCD, FILTER_DEDITHER, FILTER_SHARPEN, FILTER_COUNT };   /* settings files: append only */
+/* the Colour setting: a colour matrix on the finished picture (settings files: append only) */
+enum { COLOUR_NORMAL = 0, COLOUR_VIVID, COLOUR_GREY, COLOUR_SEPIA, COLOUR_PROTAN, COLOUR_DEUTAN, COLOUR_TRITAN, COLOUR_COUNT };
 /* picture shape on the TV; the zoom modes keep the 4:3 proportions and crop the
    top and bottom instead (values are stored in settings.txt: append only) */
 enum { ASPECT_4_3 = 0, ASPECT_FULL, ASPECT_14_9, ASPECT_ZOOM_14_9, ASPECT_ZOOM, ASPECT_COUNT };
@@ -45,6 +48,7 @@ typedef struct {
     int gpu_scale;      /* half-steps: 0 = software renderer, 1 = software renderer with the polygons on the SPUs, 2 = RSX 1x, 3 = 1.5x, 4 = 2x, 5 = 2.5x, 6 = 3x, 7 = 3.5x, 8 = 4x, 9 = 4x wide, 4.5x tall, 10 = 4x wide, 5x tall */
     int gpu_res_target; /* auto resolution target height: 0 = Manual (the Renderer scale rules), 1 = the TV's height, else 480/720/960/1080/1200 */
     int filter;         /* FILTER_* */
+    int colour;         /* COLOUR_* */
     int texfilter;      /* RSX texture filter: 0 = nearest (default), 1 = bilinear (upscaled pass only), 2 = bilinear (performance: hardware 15-bit, manual CLUT), 3 = sharp bilinear (texel centres flat, only their edges smoothed) */
     int sprite_texfilter; /* RSX sprite filter: same 0..3 values as texfilter, default nearest; applies to textured GP0 sprites (do_rect) and to textured polygons whose UV mapping is axis-aligned (U only with X, V only with Y, like DuckStation); other polygons keep texfilter */
     int aspect;         /* ASPECT_* */

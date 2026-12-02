@@ -435,9 +435,13 @@ static void text_fit(int x, int y, const char *s, uint32_t argb)
 }
 
 /* ---------------- settings ---------------- */
-static const char *filter_names[] = { "Sharp (nearest)", "Smooth (bilinear)", "FXAA (RSX)", "Smoothing on SPUs", "Sharp bilinear", "CRT" };
+static const char *filter_names[] = { "Sharp (nearest)", "Smooth (bilinear)", "FXAA (RSX)", "Smoothing on SPUs", "Sharp bilinear", "CRT",
+                                      "CRT, flat", "Scanlines", "LCD grid", "Composite (de-dither)", "Sharpen (CAS)" };
 /* menu order of the FILTER_* values */
-static const int filter_order[] = { FILTER_SHARP, FILTER_SHARP_BILINEAR, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU, FILTER_CRT };
+static const int filter_order[] = { FILTER_SHARP, FILTER_SHARP_BILINEAR, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU, FILTER_SHARPEN,
+                                    FILTER_DEDITHER, FILTER_SCANLINES, FILTER_CRT, FILTER_CRT_FLAT, FILTER_LCD };
+static const char *colour_names[] = { "Normal", "Vivid", "Greyscale", "Sepia", "Colour-blind: red (protan)",
+                                      "Colour-blind: green (deutan)", "Colour-blind: blue (tritan)" };
 /* texfilter / sprite_texfilter values */
 static const char *texf_names[] = { "Nearest", "Bilinear", "Bilinear (Performance)", "Sharp bilinear" };
 static const char *aspect_names[] = { "4:3", "Stretch to screen", "14:9", "Zoom 14:9", "Zoom 16:9" };
@@ -450,7 +454,7 @@ static const item_t settings_items[] = {
     { "Renderer", "Software (native): the core's own renderer. Software (SPU): polygons are drawn by the Cell's SPUs (sprites, tiles, lines and texture-window primitives stay on the PPU). RSX: draws 3D at higher resolution on the PS3 GPU (experimental)." },
     { "Texture filter", "Nearest / Bilinear (manual, all modes) / Bilinear (Performance: hardware 15-bit, manual CLUT) / Sharp bilinear (texels stay square, only their edges smoothed). RSX only, upscaled pass only. Native VRAM stays nearest." },
     { "Sprite filter", "Texture filter for sprites (textured GP0 sprites and axis-aligned textured polygons). Nearest keeps small sprites, particles and HUD icons crisp. Same modes as Texture filter. RSX only, upscaled pass only." },
-    { "Picture filter", "How the picture is scaled to your TV. CRT: scanlines on a curved tube." },
+    { "Picture filter", "How the picture is scaled to your TV, and TV looks such as CRT. Color Correct sliders other than 0 replace it." },
     { "Aspect ratio", "Zoom keeps the PS1 shape and crops the top and bottom." },
     { "Widescreen (GTE Hack 16:9)", "GTE widescreen: 3D vertices projected by the GTE are compressed 3/4, then stretched back to 16:9 on the TV, widening the field of view. Aspect is forced to 16:9 while this is on. Sprites, HUD and 2D backgrounds are not compressed, so they stretch with the display. Takes effect immediately, no game restart." },
     { "Screen size", "Press X to shrink or stretch the picture to fit your TV." },
@@ -492,13 +496,14 @@ static const item_t settings_items[] = {
     { "Low latency", "Less input lag: about a frame. Steps aside in scenes too heavy for it, so it costs no speed." },
     { "BIOS", "Which BIOS boots the game. Auto tries a real BIOS in USRDIR/system first, then the PS3's own, then the built-in HLE. The PS3's own has no BIOS menu. From the next game start." },
     { "Sharpen", "Sharpens the picture (unsharp mask) in the final pass. 0 is off. Applies to all renderers." },
+    { "Colour", "Colour look, or help telling colours apart with colour blindness. Works with every picture filter and with the sliders below." },
 };
 #define NSET (int)(sizeof settings_items / sizeof settings_items[0])
 #define SET_ROW 27   /* row height (30-pixel font) */
 #define SET_VISIBLE 17   /* rows shown above the help line; the list scrolls past them */
 
 /* ---------------- settings pages ----------------
-   The 46 settings are grouped into 8 pages, flipped with L1/R1 (top row).
+   The 47 settings are grouped into 8 pages, flipped with L1/R1 (top row).
    set_page_items[p] lists the GLOBAL settings_items indexes on page p, in
    display order; set_page_counts[p] is its length. Every item must appear
    exactly once: the typedef below fails the build if the counts stop adding
@@ -513,12 +518,12 @@ static const int set_page_items[NPAGES][10] = {
     { 15, 18, 17 },                          /* Media & Audio: FMV decoding, Skip intro videos, Sound when slow */
     { 12, 13, 14, 27 },                      /* Controls: Left stick as D-pad, Right stick as buttons, Vibration, Analog joystick */
     { 19, 20, 22, 23, 24, 25, 26, 29, 37, 44 },  /* System & Saves: PAL 60 Hz, PS1 logo, VRAM check, Debug log, Memory card 1, Memory card 2, Import PS3 VMC, Enable cheats, Live memory card swap, BIOS */
-    { 30, 31, 32, 33, 34, 45 },               /* Color Correct: Brightness, Contrast, Saturation, Temperature, Gamma, Sharpen */
+    { 46, 30, 31, 32, 33, 34, 45 },           /* Color Correct: Colour, Brightness, Contrast, Saturation, Temperature, Gamma, Sharpen */
     { 35, 41, 42 },                           /* PGXP: PGXP (steadier 3D), PGXP culling correction, PGXP seam fill */
     { 38, 39, 40 },                          /* Theme UI: Menu shape, Cover, Color preset */
 };
-static const int set_page_counts[NPAGES] = { 7, 10, 3, 4, 10, 6, 3, 3 };
-typedef char set_pages_cover_all[(7 + 10 + 3 + 4 + 10 + 6 + 3 + 3 == NSET) ? 1 : -1];
+static const int set_page_counts[NPAGES] = { 7, 10, 3, 4, 10, 7, 3, 3 };
+typedef char set_pages_cover_all[(7 + 10 + 3 + 4 + 10 + 7 + 3 + 3 == NSET) ? 1 : -1];
 /* per-page cursor memory: the row each page was left on (reset on panel open) */
 static int set_page_row[NPAGES];
 static int set_page_of(int g)
@@ -642,6 +647,7 @@ static void setting_value(int i, char *b, size_t n)
     case 33: color_slider(cfg.color_temperature, b, n); break;
     case 34: color_slider(cfg.color_gamma, b, n); break;
     case 45: sharpen_slider(cfg.color_sharpen, b, n); break;
+    case 46: snprintf(b, n, "%s", colour_names[cfg.colour]); break;
     case 35: snprintf(b, n, "%s", cfg.pgxp == 2 ? "On + textures" : cfg.pgxp ? "On" : "Off"); break;
     case 36:
         if (cfg.gpu_res_target == 480 || cfg.gpu_res_target == 600 || cfg.gpu_res_target == 720 || cfg.gpu_res_target == 960 ||
@@ -816,6 +822,7 @@ static void setting_change_(int i, int dir, int in_game)
     case 33: color_step(&cfg.color_temperature, dir); break;
     case 34: color_step(&cfg.color_gamma, dir); break;
     case 45: sharpen_step(&cfg.color_sharpen, dir); break;
+    case 46: cfg.colour = (cfg.colour + (dir > 0 ? 1 : COLOUR_COUNT - 1)) % COLOUR_COUNT; break;
     case 35: cfg.pgxp = (cfg.pgxp + (dir > 0 ? 1 : 2)) % 3; break;
     case 36: {
         /* Manual -> 480 -> 600 -> 720 -> 960 -> 1080 -> 1200 */
