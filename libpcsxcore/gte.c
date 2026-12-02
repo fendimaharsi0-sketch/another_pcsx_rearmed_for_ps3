@@ -825,11 +825,14 @@ static inline void gteNCLIP_(psxCP2Regs *regs)
 		int64_t idet = (s64)(gteSX0 * (gteSY1 - gteSY2)) +
 			       gteSX1 * (gteSY2 - gteSY0) +
 			       gteSX2 * (gteSY0 - gteSY1);
-		int64_t bound = 4 * ((e1x < 0 ? -e1x : e1x) + (e1y < 0 ? -e1y : e1y) +
-				     (e2x < 0 ? -e2x : e2x) + (e2y < 0 ? -e2y : e2y)) + 32;
+		int64_t bound = (9 * ((e1x < 0 ? -e1x : e1x) + (e1y < 0 ? -e1y : e1y) +
+				     (e2x < 0 ? -e2x : e2x) + (e2y < 0 ? -e2y : e2y))) / 2 + 48;
 		int64_t det;
-		/* PGXP offsets are clamped to (-2, 2), so |det - idet| < bound; skip NCLIP
-		   lookup (and avoid flushing pq) when the precise winding cannot flip or zero. */
+		/* PGXP offsets are clamped to (-2, 2) by the GTE hook, but weld()
+		   can push a stored offset to (-2.25, 2.25), so |det - idet| <
+		   4.5*S + 40.5; the bound below (9*S/2 + 48) covers that plus
+		   float rounding. Skip the NCLIP lookup (and avoid flushing pq)
+		   when the precise winding cannot flip or zero. */
 		if (idet >= -bound && idet <= bound &&
 		    pgxp_lite_nclip(gteSX0, gteSY0, gteSX1, gteSY1, gteSX2, gteSY2, &det)) {
 			flags = 0;   /* mac0flags only sets bits: drop the integer result's flags */
