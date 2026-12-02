@@ -93,12 +93,13 @@ static struct {
     /* program sets: [fast][filter][prog], filter 1 = bilinear (textured modes
        only; flat/copy/self entries alias the nearest program), filter 2 =
        Bilinear (Performance): mode 3 uses a hardware-LINEAR program, CLUT
-       modes alias the manual bilinear program, the rest alias nearest.
+       modes alias the manual bilinear program, the rest alias nearest;
+       filter 3 = sharp bilinear (textured modes only, like filter 1).
        Filter is only chosen for the upscaled pass (see op_filt): the native
        pass, which writes the VRAM later textures are read from, always stays
        nearest. */
-    rsxFragmentProgram *fps[2][3][HWR_NPROG]; u32 fps_off[2][3][HWR_NPROG];
-    int ua[2][3][HWR_NPROG], ub[2][3][HWR_NPROG];   /* units of "vram" / "vram16" and "vram8" (-1) */
+    rsxFragmentProgram *fps[2][4][HWR_NPROG]; u32 fps_off[2][4][HWR_NPROG];
+    int ua[2][4][HWR_NPROG], ub[2][4][HWR_NPROG];   /* units of "vram" / "vram16" and "vram8" (-1) */
     int fast;                     /* program set in use */
     int draw_native;              /* the draw_ops pass in progress is the native (1x) pass */
     int px, py, pw, ph;           /* displayed VRAM rect of the last presented frame */
@@ -272,6 +273,15 @@ static int alloc_once(void)
         { NULL, NULL, NULL, hwr_ff3p_fpo, NULL, NULL, NULL, hwr_ff3wp_fpo,
           NULL, NULL, NULL, hwr_fmf3p_fpo, NULL, NULL, NULL, hwr_fmf3wp_fpo,
           NULL } };
+    /* Sharp bilinear variants, textured modes only, like the bilinear ones
+       (build.sh: a trailing 's'): f1s, f1ws, mf1s, mf1ws, fast ff1s, fmf1s, ... */
+    static const unsigned char *fps_s[2][HWR_NPROG] = {
+        { NULL, hwr_f1s_fpo, hwr_f2s_fpo, hwr_f3s_fpo, NULL, hwr_f1ws_fpo, hwr_f2ws_fpo, hwr_f3ws_fpo,
+          NULL, hwr_mf1s_fpo, hwr_mf2s_fpo, hwr_mf3s_fpo, NULL, hwr_mf1ws_fpo, hwr_mf2ws_fpo, hwr_mf3ws_fpo,
+          NULL },
+        { NULL, hwr_ff1s_fpo, hwr_ff2s_fpo, hwr_ff3s_fpo, NULL, hwr_ff1ws_fpo, hwr_ff2ws_fpo, hwr_ff3ws_fpo,
+          NULL, hwr_fmf1s_fpo, hwr_fmf2s_fpo, hwr_fmf3s_fpo, NULL, hwr_fmf1ws_fpo, hwr_fmf2ws_fpo, hwr_fmf3ws_fpo,
+          NULL } };
     int s;
     void *tgt, *dep; u32 sz; int i;
     if (R.ok) return 1;
@@ -372,6 +382,15 @@ static int alloc_once(void)
                    bilinear, the rest to nearest — see the fps_p comment */
                 R.fps[s][2][i] = R.fps[s][1][i]; R.fps_off[s][2][i] = R.fps_off[s][1][i];
                 R.ua[s][2][i] = R.ua[s][1][i]; R.ub[s][2][i] = R.ub[s][1][i];
+            }
+            if (fps_s[s][i]) {
+                R.fps[s][3][i] = (rsxFragmentProgram *)fps_s[s][i];
+                if (!(R.fps_off[s][3][i] = load_fp(R.fps[s][3][i], s ? "vram16" : "vram", s ? "vram8" : NULL,
+                                                &R.ua[s][3][i], &R.ub[s][3][i]))) return 0;
+            } else {
+                /* flat/copy/self: the sharp bilinear entry is the nearest program */
+                R.fps[s][3][i] = R.fps[s][0][i]; R.fps_off[s][3][i] = R.fps_off[s][0][i];
+                R.ua[s][3][i] = R.ua[s][0][i]; R.ub[s][3][i] = R.ub[s][0][i];
             }
         }
     }
@@ -548,7 +567,7 @@ static void nat_format(int one)
    so the filter is fixed up after it, tracked per unit in boundf (-1
    unknown) so a switch back to a nearest/manual program restores NEAREST. */
 /* filter index for one op in the current pass: 0 nearest, 1 bilinear,
-   2 bilinear (performance). Only the upscaled pass of a running renderer
+   2 bilinear (performance), 3 sharp bilinear (the texfilter values). Only the upscaled pass of a running renderer
    filters at all, and only textured programs; sprites use sprite_texfilter,
    everything else uses texfilter. Flat/copy/self alias nearest anyway. */
 static int self_testing;   /* the self-test runs: its ops are drawn unfiltered (else their texels blend and the test fails) */
@@ -558,7 +577,7 @@ static int op_filt(const hwr_op *o)
     if (self_testing || !R.on || R.draw_native) return 0;
     if (!(base == 1 || base == 2 || base == 3 || base == 5 || base == 6 || base == 7)) return 0;
     cfgf = o->sprite ? cfg.sprite_texfilter : cfg.texfilter;
-    return cfgf == 2 ? 2 : cfgf ? 1 : 0;
+    return cfgf >= 0 && cfgf <= 3 ? cfgf : 0;
 }
 
 static void use_prog(int p, int filt, signed char *bound, signed char *boundf)
@@ -1991,8 +2010,12 @@ static void start(void)
     logf_("hwr: GPU renderer on, %dx wide, %gx tall (%dx%d), %s mode\n", R.SX, R.SY, 1024 * R.SX, (int)(512.f * R.SY + 0.5f),
           R.base.full ? (R.check ? "full, with the VRAM check (software renderer draws too)" : "full (the RSX draws everything)")
                       : "hybrid (software renderer + RSX)");
-    logf_("hwr: texture filter %s\n", cfg.texfilter == 2 ? "bilinear (performance: hardware 15-bit, manual CLUT, upscaled pass only)" :
-          cfg.texfilter ? "bilinear (upscaled pass only)" : "nearest");
+    {
+        static const char *tf[] = { "nearest", "bilinear (upscaled pass only)",
+                                    "bilinear (performance: hardware 15-bit, manual CLUT, upscaled pass only)",
+                                    "sharp bilinear (upscaled pass only)" };
+        logf_("hwr: texture filter %s, sprite filter %s\n", tf[cfg.texfilter & 3], tf[cfg.sprite_texfilter & 3]);
+    }
 }
 
 static void log_stats(void)
