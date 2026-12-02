@@ -35,7 +35,7 @@ void watchdog_start(void);
 void watchdog_frame(void);      /* called once per presented frame */
 
 /* ---- config.c ---- */
-enum { FILTER_SHARP = 0, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU, FILTER_SHARP_BILINEAR, FILTER_COUNT };   /* settings files: append only */
+enum { FILTER_SHARP = 0, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU, FILTER_SHARP_BILINEAR, FILTER_CRT, FILTER_COUNT };   /* settings files: append only */
 /* picture shape on the TV; the zoom modes keep the 4:3 proportions and crop the
    top and bottom instead (values are stored in settings.txt: append only) */
 enum { ASPECT_4_3 = 0, ASPECT_FULL, ASPECT_14_9, ASPECT_ZOOM_14_9, ASPECT_ZOOM, ASPECT_COUNT };

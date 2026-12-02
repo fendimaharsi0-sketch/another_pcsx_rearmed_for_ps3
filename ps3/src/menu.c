@@ -435,9 +435,9 @@ static void text_fit(int x, int y, const char *s, uint32_t argb)
 }
 
 /* ---------------- settings ---------------- */
-static const char *filter_names[] = { "Sharp (nearest)", "Smooth (bilinear)", "FXAA (RSX)", "Smoothing on SPUs", "Sharp bilinear" };
+static const char *filter_names[] = { "Sharp (nearest)", "Smooth (bilinear)", "FXAA (RSX)", "Smoothing on SPUs", "Sharp bilinear", "CRT" };
 /* menu order of the FILTER_* values */
-static const int filter_order[] = { FILTER_SHARP, FILTER_SHARP_BILINEAR, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU };
+static const int filter_order[] = { FILTER_SHARP, FILTER_SHARP_BILINEAR, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU, FILTER_CRT };
 /* texfilter / sprite_texfilter values */
 static const char *texf_names[] = { "Nearest", "Bilinear", "Bilinear (Performance)", "Sharp bilinear" };
 static const char *aspect_names[] = { "4:3", "Stretch to screen", "14:9", "Zoom 14:9", "Zoom 16:9" };
@@ -450,7 +450,7 @@ static const item_t settings_items[] = {
     { "Renderer", "Software (native): the core's own renderer. Software (SPU): polygons are drawn by the Cell's SPUs (sprites, tiles, lines and texture-window primitives stay on the PPU). RSX: draws 3D at higher resolution on the PS3 GPU (experimental)." },
     { "Texture filter", "Nearest / Bilinear (manual, all modes) / Bilinear (Performance: hardware 15-bit, manual CLUT) / Sharp bilinear (texels stay square, only their edges smoothed). RSX only, upscaled pass only. Native VRAM stays nearest." },
     { "Sprite filter", "Texture filter for sprites (textured GP0 sprites and axis-aligned textured polygons). Nearest keeps small sprites, particles and HUD icons crisp. Same modes as Texture filter. RSX only, upscaled pass only." },
-    { "Picture filter", "How the picture is scaled to your TV." },
+    { "Picture filter", "How the picture is scaled to your TV. CRT: scanlines on a curved tube." },
     { "Aspect ratio", "Zoom keeps the PS1 shape and crops the top and bottom." },
     { "Widescreen (GTE Hack 16:9)", "GTE widescreen: 3D vertices projected by the GTE are compressed 3/4, then stretched back to 16:9 on the TV, widening the field of view. Aspect is forced to 16:9 while this is on. Sprites, HUD and 2D backgrounds are not compressed, so they stretch with the display. Takes effect immediately, no game restart." },
     { "Screen size", "Press X to shrink or stretch the picture to fit your TV." },
