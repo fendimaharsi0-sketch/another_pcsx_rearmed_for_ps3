@@ -438,8 +438,9 @@ static void text_fit(int x, int y, const char *s, uint32_t argb)
 static const char *filter_names[] = { "Sharp (nearest)", "Smooth (bilinear)", "FXAA (RSX)", "Smoothing on SPUs", "Sharp bilinear", "CRT",
                                       "CRT, flat", "Scanlines", "LCD grid", "Composite (de-dither)", "Sharpen (CAS)" };
 /* menu order of the FILTER_* values */
-static const int filter_order[] = { FILTER_SHARP, FILTER_SHARP_BILINEAR, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU, FILTER_SHARPEN,
-                                    FILTER_DEDITHER, FILTER_SCANLINES, FILTER_CRT, FILTER_CRT_FLAT, FILTER_LCD };
+/* menu order of the FILTER_* values (CRT and Sharpen/CAS dropped by maintainer selection: CRT shimmers, CAS duplicates the sharpen slider) */
+static const int filter_order[] = { FILTER_SHARP, FILTER_SHARP_BILINEAR, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU,
+                                    FILTER_DEDITHER, FILTER_SCANLINES, FILTER_CRT_FLAT, FILTER_LCD };
 static const char *colour_names[] = { "Normal", "Vivid", "Greyscale", "Sepia", "Colour-blind: red (protan)",
                                       "Colour-blind: green (deutan)", "Colour-blind: blue (tritan)" };
 /* texfilter / sprite_texfilter values */
