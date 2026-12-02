@@ -523,66 +523,97 @@ int pgxp_lite_nclip(int sx0, int sy0, int sx1, int sy1, int sx2, int sy2, int64_
 {
 	const int sx[3] = { sx0, sx1, sx2 };
 	const int sy[3] = { sy0, sy1, sy2 };
-	struct pgxp_cand cd[3][2];
-	int nc[3], pick[3] = { 0, 0, 0 };
-	float x[3], y[3], d;
+	float dx[3], dy[3];
+	double e1x, e1y, e2x, e2y, d, ad;
 	int64_t idet;
 	int i, guessed = 0;
 	uint32_t w[3];
 	if (!pgxp_cull_track) return 0;
 	if (pq_n) pq_flush();
-	for (i = 0; i < 3; i++) {
-		w[i] = pgxp_pack_sxy(sx[i], sy[i]);
-		__builtin_prefetch(pgxp_set(w[i]));
-	}
 	for (i = 0; i < 3; i++)
-		nc[i] = pgxp_cands_nopq(w[i], cd[i]);
-	/* Ambiguity, do_poly's first pass (same formula): the unambiguous
-	   corners set the seq window (smin/smax) and the reference (ref =
-	   the last one's seq); a two-candidate corner takes the candidate
-	   projected clearly closer to it, else the first one. A corner with
-	   no candidate at all keeps the integer result for the triangle. */
-	{
-		uint32_t smin = 0, smax = 0, ref = 0;
-		int k = 0;
-		for (i = 0; i < 3; i++) if (nc[i] == 1) {
-			uint32_t q = cd[i][0].seq;
-			if (!k || (int32_t)(q - smin) < 0) smin = q;
-			if (!k || (int32_t)(q - smax) > 0) smax = q;
-			ref = q; k++;
-		}
+		w[i] = pgxp_pack_sxy(sx[i], sy[i]);
+	/* Fast path (SwanStation style): if the 3 SXY words match the GTE's
+	   3-entry FIFO (RTPT or 3x RTPS -> NCLIP), use those projections
+	   directly without hashing pgxp_tab, eliminating cache misses,
+	   evictions, and 2-candidate pixel-collision guesses. */
+	if (pgxp_fifo[0].c.seq && w[0] == pgxp_fifo[0].sxy &&
+	    w[1] == pgxp_fifo[1].sxy && w[2] == pgxp_fifo[2].sxy) {
 		for (i = 0; i < 3; i++) {
-			if (nc[i] == 2) {
-				uint32_t d0 = cd[i][0].seq - ref, d1 = cd[i][1].seq - ref, lo, hi;
-				if ((int32_t)d0 < 0) d0 = -d0;
-				if ((int32_t)d1 < 0) d1 = -d1;
-				lo = d0 < d1 ? d0 : d1; hi = d0 < d1 ? d1 : d0;
-				if (k && hi / 4 > lo + (smax - smin) + 16) pick[i] = d1 < d0;
-				else guessed = 1;   /* no clear winner: the first candidate, a guess */
-			} else if (nc[i] == 0) {
+			dx[i] = pgxp_fifo[i].c.dx;
+			dy[i] = pgxp_fifo[i].c.dy;
+		}
+	} else {
+		struct pgxp_cand cd[3][2];
+		int nc[3], pick[3] = { 0, 0, 0 }, amb = 0;
+		for (i = 0; i < 3; i++)
+			__builtin_prefetch(pgxp_set(w[i]));
+		for (i = 0; i < 3; i++) {
+			nc[i] = pgxp_cands_nopq(w[i], cd[i]);
+			if (nc[i] == 0) {
 				pgxp_nclip_nogte++;
 				return 0;
 			}
+			if (nc[i] == 2) {
+				int k;
+				for (k = 2; k >= 0; k--) {
+					if (pgxp_fifo[k].c.seq && pgxp_fifo[k].sxy == w[i]) {
+						cd[i][0] = pgxp_fifo[k].c;
+						nc[i] = 1;
+						break;
+					}
+				}
+				if (nc[i] == 2) amb |= 1 << i;
+			}
+		}
+		if (amb) {
+			uint32_t best_span = ~0u;
+			int m, tie = 0;
+			for (m = 0; m < 8; m++) {
+				uint32_t smin = 0, smax = 0, span;
+				if (m & ~amb) continue;
+				for (i = 0; i < 3; i++) {
+					uint32_t q = cd[i][(m >> i) & 1].seq;
+					if (!i || (int32_t)(q - smin) < 0) smin = q;
+					if (!i || (int32_t)(q - smax) > 0) smax = q;
+				}
+				span = smax - smin;
+				if (span < best_span) {
+					best_span = span;
+					tie = 0;
+					for (i = 0; i < 3; i++) pick[i] = (m >> i) & 1;
+				} else if (span == best_span) {
+					tie = 1;
+				}
+			}
+			if (tie || best_span > 256u) guessed = 1;
+		}
+		for (i = 0; i < 3; i++) {
+			dx[i] = cd[i][pick[i]].dx;
+			dy[i] = cd[i][pick[i]].dy;
 		}
 	}
-	for (i = 0; i < 3; i++) {
-		x[i] = (float)sx[i] + cd[i][pick[i]].dx;
-		y[i] = (float)sy[i] + cd[i][pick[i]].dy;
-	}
-	d = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
-	if (d == 0.0f) { pgxp_nclip_dzero++; return 0; }   /* precise winding zero: integer result kept */
+	/* Edge-form determinant in double: avoids float32 cancellation on
+	   large/sliver triangles while staying single-cycle on PPU FPU. */
+	e1x = (double)(sx1 - sx0) + ((double)dx[1] - (double)dx[0]);
+	e1y = (double)(sy1 - sy0) + ((double)dy[1] - (double)dy[0]);
+	e2x = (double)(sx2 - sx0) + ((double)dx[2] - (double)dx[0]);
+	e2y = (double)(sy2 - sy0) + ((double)dy[2] - (double)dy[0]);
+	d = e1x * e2y - e2x * e1y;
+	ad = d < 0.0 ? -d : d;
+	/* SwanStation deadzone (|d| <= 0.1): tiny quantized/FP-noise area on a
+	   degenerate triangle keeps the integer result instead of un-culling. */
+	if (ad <= 0.1) { pgxp_nclip_dzero++; return 0; }
 	/* The integer winding, same formula as gteNCLIP_'s (per-term s64 casts;
 	 * the two agree for every reachable coordinate: the GTE clamps SX/SY
 	 * to [-1024, 1023], so no product can overflow a 32-bit int). */
 	idet = (int64_t)sx0 * (sy1 - sy2) + (int64_t)sx1 * (sy2 - sy0) + (int64_t)sx2 * (sy0 - sy1);
 	pgxp_nclip_total++;
 	if (guessed) pgxp_nclip_guess++;
-	if ((idet > 0 && d < 0.0f) || (idet < 0 && d > 0.0f))
+	if ((idet > 0 && d < 0.0) || (idet < 0 && d > 0.0))
 		pgxp_nclip_flip++;
 	else if (idet == 0)
 		pgxp_nclip_restore++;
-	if (d > 0.0f && d < 1.0f) d = 1.0f;
-	else if (d < 0.0f && d > -1.0f) d = -1.0f;
+	if (ad < 1.0) d = d < 0.0 ? -1.0 : 1.0;
 	*det = (int64_t)d;
 	return 1;
 }
