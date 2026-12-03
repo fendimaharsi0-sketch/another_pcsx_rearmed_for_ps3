@@ -538,10 +538,12 @@ void video_redraw_quick(int on) { quick = on; }
 
 /* clip-space rectangle <- texture rectangle (normalised). prog: bit 0 FXAA, bit 1
    PS1 dithering (the texture is the game picture: dith_nw/nh give PS1 pixels),
-   bit 2 colour correction (final pass only: it replaces the Picture filter
-   while any slider is non-zero; the overlay and the intermediate passes
-   never set it), bit 3 sharp bilinear (not with FXAA or colour correction;
-   the texture bound bilinear), bit 4 the Colour setting's matrix (cmat; not
+   bit 2 colour correction (final pass only; with a picture filter the filter
+   runs into the FX buffer first and this program draws the buffer to the
+   screen; the overlay and the intermediate passes never set it), bit 3 sharp
+   bilinear (not with FXAA; the texture bound bilinear; with colour correction
+   the sharp pass runs into the FX buffer first), bit 4 the Colour setting's
+   matrix (cmat; not
    with FXAA; the colour correction programs always apply the matrix they are
    given, the identity without this bit), bits 8..10 a picture filter of
    post.fcg (POST_*, alone: tx, ty are the size of a PS1 pixel, sharpen: of a
@@ -963,11 +965,13 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
 {
     float x0, y0, x1, y1;
     int fxaa = cfg.filter == FILTER_FXAA && !quick, linear = cfg.filter != FILTER_SHARP, d = dither ? 2 : 0;
-    /* Colour correction replaces the Picture filter on the final pass only,
-       while any slider is non-zero (same precedence the CRT filter had):
-       the FXAA-into-buffer and SPU-IN passes stay plain, so the correction
-       is never applied twice. It also applies on quick redraws, so the
-       picture behind a menu matches the picture in the game. */
+    /* Colour correction runs on the final pass, while any slider is non-zero:
+       a picture filter that needs its own program (post.fcg, sharp bilinear)
+       runs into the FX buffer first, then the correction draws the buffer to
+       the screen, so filter and correction work together. The FXAA-into-buffer
+       and SPU-IN passes stay plain, so the correction is never applied twice.
+       It also applies on quick redraws, so the picture behind a menu matches
+       the picture in the game. */
     int cc = color_active();
     int cf = colour_matrix() ? 16 : 0;     /* the Colour setting (not Normal), with any filter */
     color_apply();
@@ -1016,16 +1020,51 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
     }
     bind_texture(cc ? color_unit : (fxaa ? fxaa_unit : blit_unit), loc, off, tw, th, pitch, linear, swap_rb);
     {   /* the picture filters of post.fcg (no dithering: they replace it or smooth it
-           away). Colour correction replaces them, like every picture filter */
+           away). With colour correction on, the filter runs into the FX buffer
+           first (the two passes the FXAA path uses), then the colour program
+           draws the buffer to the screen: filter and correction together, the
+           Colour matrix applied once, in the filter pass. Without a buffer the
+           correction alone runs, as before */
         int post = cfg.filter == FILTER_CRT ? POST_CRT : cfg.filter == FILTER_CRT_FLAT ? POST_CRT_FLAT :
                    cfg.filter == FILTER_SCANLINES ? POST_SCANLINES : cfg.filter == FILTER_LCD ? POST_LCD :
                    cfg.filter == FILTER_DEDITHER ? POST_DEDITHER : cfg.filter == FILTER_SHARPEN ? POST_SHARPEN : 0;
-        if (post && !quick && !cc) {
+        if (post && !quick) {
             /* PS1 pixels per texture unit: the RSX renderer's picture (video_set_dither),
                or the software renderer's frame itself; sharpen works on texels */
             float nw = loc == GCM_LOCATION_RSX ? dith_nw : (float)tw, nh = loc == GCM_LOCATION_RSX ? dith_nh : (float)th;
             if (post == POST_SHARPEN) { nw = (float)tw; nh = (float)th; }
-            quad(x0, y0, x1, y1, u0, v0, u1, v1, 1.f / nw, 1.f / nh, post << 8);
+            if (cc) {
+                unsigned sw = (unsigned)(x1 - x0 + 0.5f), sh = (unsigned)(y1 - y0 + 0.5f);
+                if (sw && sh && sw <= FX_W && sh <= FX_H && fx_alloc()) {
+                    /* the buffer is the screen picture's size, so the filter's
+                       screen-pixel work (scanlines, grille, grid) is identical */
+                    fx_surface(sw, sh);
+                    bind_texture(blit_unit, loc, off, tw, th, pitch, linear, swap_rb);
+                    quad_clip(-1.f, 1.f, 1.f, -1.f, u0, v0, u1, v1, 1.f / nw, 1.f / nh, post << 8);
+                    video_reset_state();
+                    bind_texture(color_unit, GCM_LOCATION_RSX, fx_off, FX_W, FX_H, FX_W * 4, 1, 0);
+                    quad(x0, y0, x1, y1, 0.f, 0.f, (float)sw / FX_W, (float)sh / FX_H, 1.f / FX_W, 1.f / FX_H, 4);
+                    return;
+                }
+            } else {
+                quad(x0, y0, x1, y1, u0, v0, u1, v1, 1.f / nw, 1.f / nh, post << 8);
+                return;
+            }
+        }
+    }
+    if (cc && cfg.filter == FILTER_SHARP_BILINEAR && !quick) {
+        /* sharp bilinear into the FX buffer first, then the colour program
+           draws the buffer to the screen: filter and correction together,
+           the Colour matrix applied once, in the filter pass. Without a
+           buffer the correction alone runs, as before */
+        unsigned sw = (unsigned)(x1 - x0 + 0.5f), sh = (unsigned)(y1 - y0 + 0.5f);
+        if (sw && sh && sw <= FX_W && sh <= FX_H && fx_alloc()) {
+            fx_surface(sw, sh);
+            bind_texture(blit_unit, loc, off, tw, th, pitch, linear, swap_rb);
+            quad_clip(-1.f, 1.f, 1.f, -1.f, u0, v0, u1, v1, 1.f / tw, 1.f / th, 8 | d | cf);
+            video_reset_state();
+            bind_texture(color_unit, GCM_LOCATION_RSX, fx_off, FX_W, FX_H, FX_W * 4, 1, 0);
+            quad(x0, y0, x1, y1, 0.f, 0.f, (float)sw / FX_W, (float)sh / FX_H, 1.f / FX_W, 1.f / FX_H, 4);
             return;
         }
     }
