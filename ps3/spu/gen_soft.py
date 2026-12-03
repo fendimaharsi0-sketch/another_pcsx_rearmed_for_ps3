@@ -116,14 +116,70 @@ for f in funcs_color + funcs_geom + funcs_poly:
     t = extract(f)
     if not (f.startswith('drawPoly') and 'TG' in f):
         t = drop_fastsolid(t)
+    if f == 'shl10idiv':
+        assert '__int64 bi=x;' in t, 'shl10idiv shape changed'
+        spu_div = (
+            '#ifdef __SPU__\n'
+            ' vec_double2 yd = spu_splats((double)y);\n'
+            ' vec_float4 yf = spu_roundtf(yd);\n'
+            ' vec_float4 rf = spu_re(yf);\n'
+            ' rf = spu_mul(rf, spu_sub(spu_splats(2.0f), spu_mul(yf, rf)));\n'
+            ' vec_double2 rd = spu_extend(rf);\n'
+            ' rd = spu_mul(rd, spu_sub(spu_splats(2.0), spu_mul(yd, rd)));\n'
+            ' return (int)spu_extract(spu_mul(spu_mul(spu_splats((double)x), spu_splats(1024.0)), rd), 0);\n'
+            '#elif defined(__ARM_ARCH_7A__)'
+        )
+        t = t.replace('#ifdef __ARM_ARCH_7A__', spu_div)
+    if f == 'GetShadeTransCol32':
+        assert 'static inline void GetShadeTransCol32(' in t
+        slow = t.replace('static inline void GetShadeTransCol32(',
+                         'static __attribute__((noinline)) void GetShadeTransCol32_slow(', 1)
+        fast = (
+            'SR_AI void GetShadeTransCol32(uint32_t *pdest, uint32_t color)\n{\n'
+            ' if(!bCheckMask) {\n'
+            '  if(!DrawSemiTrans) { PUTLE32(pdest, color|lSetMask); return; }\n'
+            '  if(GlobalTextABR==0) { PUTLE32(pdest, (((GETLE32(pdest)&0x7bde7bde)>>1)+((color&0x7bde7bde)>>1))|lSetMask); return; }\n'
+            '  sr_shade32_abr(pdest, color, GlobalTextABR, lSetMask); return;\n'
+            ' }\n'
+            ' GetShadeTransCol32_slow(pdest, color);\n}'
+        )
+        t = slow + '\n\n' + fast
     if f == 'GetTextureTransColG32':
-        fast = (' if(g_plain && !(DrawSemiTrans && (color&0x80008000)))   /* unmodulated, no mask: result is the texel itself */\n'
-                '  {\n   uint32_t o=color|lSetMask;\n'
-                '   if((color&0xffff)==0    ) {PUTLE32(pdest, (GETLE32(pdest)&0xffff)|(o&0xffff0000));return;}\n'
-                '   if((color&0xffff0000)==0) {PUTLE32(pdest, (GETLE32(pdest)&0xffff0000)|(o&0xffff));return;}\n'
-                '   PUTLE32(pdest, o); return;\n  }\n')
-        assert ' if(color==0) return;\n' in t, 'GetTextureTransColG32 shape changed'
-        t = t.replace(' if(color==0) return;\n', ' if(color==0) return;\n' + fast, 1)
+        assert 'static inline void GetTextureTransColG32(' in t
+        slow = t.replace('static inline void GetTextureTransColG32(',
+                         'static __attribute__((noinline)) void GetTextureTransColG32_slow(', 1)
+        m_st = re.search(r'(if\(DrawSemiTrans && \(color&0x80008000\)\)\s*\n\s*\{)([\s\S]*?)(\n\s*if\(!\(color&0x8000\)\))', slow)
+        assert m_st, 'DrawSemiTrans block not found in GetTextureTransColG32_slow'
+        st_body, n_dst_loads = re.subn(r'GETLE32\(pdest\)', 'dst_', m_st.group(2))
+        assert n_dst_loads >= 10, f'expected >=10 GETLE32(pdest) in DrawSemiTrans block, got {n_dst_loads}'
+        slow = slow[:m_st.start()] + m_st.group(1) + '\n   uint32_t dst_ = GETLE32(pdest);' + st_body + m_st.group(3) + slow[m_st.end():]
+        fast = (
+            'SR_AI void GetTextureTransColG32(uint32_t *pdest, uint32_t color)\n{\n'
+            ' if(color==0) return;\n'
+            ' if(!bCheckMask) {\n'
+            '  if(!(DrawSemiTrans && (color&0x80008000))) {\n'
+            '   if(g_plain) {\n'
+            '    uint32_t o=color|lSetMask;\n'
+            '    if(__builtin_expect((color&0xffffu) && (color&0xffff0000u), 1)) {PUTLE32(pdest, o);return;}\n'
+            '    if((color&0xffff)==0) PUTLE32(pdest, (GETLE32(pdest)&0xffff)|(o&0xffff0000));\n'
+            '    else                  PUTLE32(pdest, (GETLE32(pdest)&0xffff0000)|(o&0xffff));\n'
+            '    return;\n'
+            '   }\n'
+            '   sr_gtx32(pdest, color, (g_m1<<16)|(g_m1&0xffff), (g_m2<<16)|(g_m2&0xffff), (g_m3<<16)|(g_m3&0xffff), lSetMask);\n'
+            '   return;\n'
+            '  }\n'
+            '  if(g_plain && GlobalTextABR==0 && (color&0x80008000u)==0x80008000u) {\n'
+            '   PUTLE32(pdest, (((GETLE32(pdest)&0x7bde7bdeu)>>1)+((color&0x7bde7bdeu)>>1))|lSetMask|0x80008000u);\n'
+            '   return;\n'
+            '  }\n'
+            '  sr_gtx32_semi(pdest, color, (g_m1<<16)|(g_m1&0xffff), (g_m2<<16)|(g_m2&0xffff), (g_m3<<16)|(g_m3&0xffff), GlobalTextABR, lSetMask);\n'
+            '  return;\n'
+            ' }\n'
+            ' GetTextureTransColG32_slow(pdest, color);\n}'
+        )
+        t = slow + '\n\n' + fast
+    if f.endswith('_SPR'):
+        t = '#ifdef SPU_ENABLE_SPRITES\n' + t + '\n#endif'
     out.append(t)
 
 # sprite: verbatim DrawSoftwareSprite with destination redirected to the band buffer
@@ -141,7 +197,7 @@ assert ' switch (GlobalTextTP)' in spr, 'sprite shape changed'
 spr = spr.replace(' switch (GlobalTextTP)',
                   ' if(sprtW>=2 && spu_spr_fast(sprtX,sprtY,sprtW,sprtH,textX0,textY0)) return;\n switch (GlobalTextTP)', 1)
 assert 'psxVub' not in spr, 'sprite still reads psxVub'
-out.append(spr)
+out.append('#ifdef SPU_ENABLE_SPRITES\n' + spr + '\n#endif')
 text = '\n\n'.join(out)
 
 # destination writes: plugins/dfxvideo/soft.c already addresses psxDst through
@@ -213,7 +269,9 @@ text = conv_clut(text)
 
 
 def patch_func(text, name, fn):
-    a = text.index('static void ' + name + '(')
+    m = re.search(r'^static\s+(?:inline\s+)?\w[\w\s\*]*\b' + re.escape(name) + r'\(', text, re.M)
+    assert m, 'function not found: ' + name
+    a = m.start()
     b = text.find('\nstatic ', a + 10)
     if b < 0:
         b = len(text)
@@ -237,8 +295,229 @@ def modtab(t):
     return t
 
 
+def gx32(t):
+    return t.replace('GetTextureTransColGX32_S((uint32_t *)&psxDst[(i<<dshift)+j],',
+                     'sr_gtx32((uint32_t *)&psxDst[(i<<dshift)+j],').replace(
+                     '(cR1>>16)|((cR1+difR)&0xff0000));',
+                     '(cR1>>16)|((cR1+difR)&0xff0000), lSetMask);')
+
+
 text = patch_func(text, 'drawPoly3TEx4', modtab)
 text = patch_func(text, 'drawPoly4TEx4', modtab)
+for gf in ('drawPoly3TGEx4', 'drawPoly4TGEx4', 'drawPoly3TGEx8', 'drawPoly4TGEx8', 'drawPoly3TGD', 'drawPoly4TGD'):
+    text = patch_func(text, gf, gx32)
+
+# Fast-skip rows above drawY when rasterizing into an 8-row SPU band (saves repeated NextRow calls).
+skip_fields = {
+    'F':   (['left_x'], ['right_x']),
+    'F4':  (['left_x'], ['right_x']),
+    'G':   (['left_x', 'left_R', 'left_G', 'left_B'], ['right_x']),
+    'FT':  (['left_x', 'left_u', 'left_v'], ['right_x']),
+    'FT4': (['left_x', 'left_u', 'left_v'], ['right_x', 'right_u', 'right_v']),
+    'GT':  (['left_x', 'left_u', 'left_v', 'left_R', 'left_G', 'left_B'], ['right_x']),
+    'GT4': (['left_x', 'left_u', 'left_v', 'left_R', 'left_G', 'left_B'],
+            ['right_x', 'right_u', 'right_v', 'right_R', 'right_G', 'right_B']),
+}
+for pre, (lf, rf) in skip_fields.items():
+    step_l = ' '.join(f'{v} += k * delta_{v};' for v in lf)
+    step_r = ' '.join(f'{v} += k * delta_{v};' for v in rf)
+    skip_fn = (
+        f'\nstatic inline BOOL SkipRows_{pre}(int dy)\n{{\n'
+        f' while(dy > 0) {{\n'
+        f'  int h = left_section_height < right_section_height ? left_section_height : right_section_height;\n'
+        f'  int s = dy < h ? dy : h;\n'
+        f'  if(s > 1) {{\n'
+        f'   int k = s - 1;\n'
+        f'   {step_l} left_section_height -= k;\n'
+        f'   {step_r} right_section_height -= k;\n'
+        f'   dy -= k;\n'
+        f'  }}\n'
+        f'  if(NextRow_{pre}()) return TRUE;\n'
+        f'  dy--;\n'
+        f' }}\n return FALSE;\n}}\n'
+    )
+    anchor = f'static inline BOOL SetupSections_{pre}('
+    text = text.replace(anchor, skip_fn + anchor, 1)
+    text = re.sub(
+        rf'for\(ymin=Ymin;ymin<drawY;ymin\+\+\)\s*\n\s*if\(NextRow_{pre}\(\)\) return;',
+        f'ymin=Ymin;\n if(ymin<drawY) {{ if(SkipRows_{pre}(drawY-ymin)) return; ymin=drawY; }}',
+        text,
+    )
+
+# Replace per-edge & per-scanline integer divisions with SIMD reciprocal multiplies.
+def div_edge_2(t):
+    pat = re.compile(r'delta_(\w+)_u = \(\(v2->u - v1->u\)\) / height;\s*\n\s*\1_u = v1->u;\s*\n\s*delta_\1_v = \(\(v2->v - v1->v\)\) / height;\s*\n\s*\1_v = v1->v;')
+    return pat.sub(lambda m: f'{m.group(1)}_u = v1->u; {m.group(1)}_v = v1->v; sr_span_div2(v2->u - v1->u, v2->v - v1->v, height, &delta_{m.group(1)}_u, &delta_{m.group(1)}_v);', t)
+
+def div_edge_2_4(t):
+    pat = re.compile(r'delta_(\w+)_u = \(v2->u - v1->u\) / height;\s*\n\s*delta_\1_v = \(v2->v - v1->v\) / height;')
+    return pat.sub(lambda m: f'sr_span_div2(v2->u - v1->u, v2->v - v1->v, height, &delta_{m.group(1)}_u, &delta_{m.group(1)}_v);', t)
+
+def div_edge_5(t):
+    pat = re.compile(
+        r'delta_(\w+)_u = \(\(v2->u - v1->u\)\) / height;\s*\n\s*\1_u = v1->u;\s*\n\s*'
+        r'delta_\1_v = \(\(v2->v - v1->v\)\) / height;\s*\n\s*\1_v = v1->v;\s*\n\s*'
+        r'delta_\1_R = \(\(v2->R - v1->R\)\) / height;\s*\n\s*\1_R = v1->R;\s*\n\s*'
+        r'delta_\1_G = \(\(v2->G - v1->G\)\) / height;\s*\n\s*\1_G = v1->G;\s*\n\s*'
+        r'delta_\1_B = \(\(v2->B - v1->B\)\) / height;\s*\n\s*\1_B = v1->B;'
+    )
+    return pat.sub(lambda m: (
+        f'{m.group(1)}_u=v1->u; {m.group(1)}_v=v1->v; {m.group(1)}_R=v1->R; {m.group(1)}_G=v1->G; {m.group(1)}_B=v1->B;\n'
+        f' sr_span_div5(v2->u-v1->u, v2->v-v1->v, v2->R-v1->R, v2->G-v1->G, v2->B-v1->B, height, &delta_{m.group(1)}_u, &delta_{m.group(1)}_v, &delta_{m.group(1)}_R, &delta_{m.group(1)}_G, &delta_{m.group(1)}_B);'
+    ), t)
+
+def div_edge_5_4(t):
+    pat = re.compile(
+        r'delta_(\w+)_u = \(v2->u - v1->u\) / height;\s*\n\s*'
+        r'delta_\1_v = \(v2->v - v1->v\) / height;\s*\n\s*'
+        r'delta_\1_R = \(v2->R - v1->R\) / height;\s*\n\s*'
+        r'delta_\1_G = \(v2->G - v1->G\) / height;\s*\n\s*'
+        r'delta_\1_B = \(v2->B - v1->B\) / height;'
+    )
+    return pat.sub(lambda m: f'sr_span_div5(v2->u-v1->u, v2->v-v1->v, v2->R-v1->R, v2->G-v1->G, v2->B-v1->B, height, &delta_{m.group(1)}_u, &delta_{m.group(1)}_v, &delta_{m.group(1)}_R, &delta_{m.group(1)}_G, &delta_{m.group(1)}_B);', t)
+
+text = patch_func(text, 'LeftSection_FT', div_edge_2)
+text = patch_func(text, 'LeftSection_FT4', div_edge_2_4)
+text = patch_func(text, 'RightSection_FT4', div_edge_2_4)
+text = patch_func(text, 'LeftSection_GT', div_edge_5)
+text = patch_func(text, 'LeftSection_GT4', div_edge_5_4)
+text = patch_func(text, 'RightSection_GT4', div_edge_5_4)
+
+def span_div_ft(t):
+    pat = re.compile(r'difX=\(right_u-posX\)/num;\s*\n\s*difY=\(right_v-posY\)/num;')
+    return pat.sub('sr_span_div2(right_u-posX, right_v-posY, num, &difX, &difY);', t)
+
+def span_div_gt(t):
+    pat = re.compile(
+        r'difX=\(right_u-posX\)/num;\s*\n\s*difY=\(right_v-posY\)/num;\s*\n\s*'
+        r'difX2=difX<<1;\s*\n\s*difY2=difY<<1;\s*\n\s*'
+        r'cR1=left_R;\s*\n\s*cG1=left_G;\s*\n\s*cB1=left_B;\s*\n\s*'
+        r'difR=\(right_R-cR1\)/num;\s*\n\s*difG=\(right_G-cG1\)/num;\s*\n\s*difB=\(right_B-cB1\)/num;'
+    )
+    return pat.sub(
+        'cR1=left_R; cG1=left_G; cB1=left_B;\n'
+        '     sr_span_div5(right_u-posX, right_v-posY, right_R-cR1, right_G-cG1, right_B-cB1, num, &difX, &difY, &difR, &difG, &difB);\n'
+        '     difX2=difX<<1; difY2=difY<<1;', t)
+
+for ff in ('drawPoly4TEx4', 'drawPoly4TEx8', 'drawPoly4TD'):
+    text = patch_func(text, ff, span_div_ft)
+for gf in ('drawPoly4TGEx4', 'drawPoly4TGEx8', 'drawPoly4TGD'):
+    text = patch_func(text, gf, span_div_gt)
+
+# Pre-align odd xmin before j+=2 pair loops so spu_ld32/spu_st32 always hit the 4-byte aligned path.
+def align_pair_loop(t, is_tg):
+    pat = re.compile(
+        r'( *)(for\(j=xmin;j<xmax;j\+=2\)\s*\n\s*\{[\s\S]*?\n\s*\}\s*\n\s*if\(j==xmax\)\s*\n(\s*\{[\s\S]*?\n\s*\}|\s*[^;\n]+;))'
+    )
+    step = 'posX+=difX; posY+=difY;' + (' cR1+=difR; cG1+=difG; cB1+=difB;' if is_tg else '')
+    def repl(m):
+        ind = m.group(1)
+        body = m.group(2)
+        tail = m.group(3).strip()
+        if not tail.startswith('{'):
+            tail = '{ ' + tail + ' }'
+        # Handle multi-line tail expression cleanly by binding j=xmin in an inner block
+        pre = f'{ind}if(xmin<xmax && (xmin&1)) {{ j=xmin; {tail} xmin++; {step} }}\n'
+        return pre + ind + body
+    return pat.sub(repl, t)
+
+for ff in ('drawPoly3TEx4', 'drawPoly4TEx4', 'drawPoly3TEx8', 'drawPoly4TEx8', 'drawPoly3TD', 'drawPoly4TD'):
+    text = patch_func(text, ff, lambda t: align_pair_loop(t, False))
+for gf in ('drawPoly3TGEx4', 'drawPoly4TGEx4', 'drawPoly3TGEx8', 'drawPoly4TGEx8', 'drawPoly3TGD', 'drawPoly4TGD'):
+    text = patch_func(text, gf, lambda t: align_pair_loop(t, True))
+
+# Pair two texel lookups inside j+=2 loops into a single sr_texb2() call.
+def pair_texb4(t):
+    pat = re.compile(
+        r'XAdjust=\(posX>>16\);\s*\n\s*'
+        r'tC1\s*=\s*TEXB\(([^;\n]+)\);\s*\n\s*'
+        r'tC1=\(tC1>>\(\(XAdjust&1\)<<2\)\)&0xf;\s*\n\s*'
+        r'XAdjust=\(\(posX\+difX\)>>16\);\s*\n\s*'
+        r'tC2\s*=\s*TEXB\(([^;]+)\);\s*\n\s*'
+        r'tC2=\(tC2>>\(\(XAdjust&1\)<<2\)\)&0xf;'
+    )
+    n_hit = [0]
+    def repl(m):
+        n_hit[0] += 1
+        o1 = m.group(1).replace('XAdjust', 'xa1')
+        o2 = re.sub(r'\s+', '', m.group(2)).replace('XAdjust', 'xa2')
+        return (
+            f'{{ int32_t xa1=(posX>>16), xa2=((posX+difX)>>16);\n'
+            f'         sr_texb2({o1}, {o2}, &tC1, &tC2);\n'
+            f'         tC1=(tC1>>((xa1&1)<<2))&0xf; tC2=(tC2>>((xa2&1)<<2))&0xf; }}'
+        )
+    out_t = pat.sub(repl, t)
+    assert n_hit[0] == 1, f'pair_texb4 expected 1 hit, got {n_hit[0]}'
+    return out_t
+
+def pair_texb8(t):
+    pat = re.compile(r'tC1\s*=\s*TEXB\(([^;\n]+)\);\s*\n\s*tC2\s*=\s*TEXB\(([^;]+)\);')
+    n_hit = [0]
+    def repl(m):
+        n_hit[0] += 1
+        o2 = re.sub(r'\s+', '', m.group(2))
+        return f'sr_texb2({m.group(1)}, {o2}, &tC1, &tC2);'
+    out_t = pat.sub(repl, t)
+    assert n_hit[0] == 1, f'pair_texb8 expected 1 hit, got {n_hit[0]}'
+    return out_t
+
+for f4 in ('drawPoly3TEx4', 'drawPoly4TEx4', 'drawPoly3TGEx4', 'drawPoly4TGEx4'):
+    text = patch_func(text, f4, pair_texb4)
+for f8 in ('drawPoly3TEx8', 'drawPoly4TEx8', 'drawPoly3TGEx8', 'drawPoly4TGEx8'):
+    text = patch_func(text, f8, pair_texb8)
+    text = patch_func(text, f8, lambda t: t.replace('sr_clutv[', 'sr_clut8['))
+
+# Pair drawPoly3Gi non-dithered scanline loop with pre-aligned odd xmin so 32-bit stores stay aligned.
+def pair_drawpoly3gi(t):
+    pat = re.compile(
+        r'( *)for\(j=xmin;j<=xmax;j\+\+\)\s*\n\s*\{\s*\n\s*'
+        r'GetShadeTransCol\(&psxDst\[\(i<<dshift\)\+j\],\(\(cR1 >> 9\)&0x7c00\)\|\(\(cG1 >> 14\)&0x03e0\)\|\(\(cB1 >> 19\)&0x001f\)\);\s*\n\s*'
+        r'cR1\+=difR;\s*\n\s*cG1\+=difG;\s*\n\s*cB1\+=difB;\s*\n\s*\}'
+    )
+    n_hit = [0]
+    def repl(m):
+        n_hit[0] += 1
+        ind = m.group(1)
+        return (
+            f'{ind}if(xmin<=xmax && (xmin&1)) {{ j=xmin;\n'
+            f'{ind} GetShadeTransCol(&psxDst[(i<<dshift)+j],((cR1 >> 9)&0x7c00)|((cG1 >> 14)&0x03e0)|((cB1 >> 19)&0x001f));\n'
+            f'{ind} xmin++; cR1+=difR; cG1+=difG; cB1+=difB; }}\n'
+            f'{ind}for(j=xmin;j<xmax;j+=2)\n'
+            f'{ind} {{\n'
+            f'{ind}  uint32_t col32 = (((cR1 >> 9)&0x7c00)|((cG1 >> 14)&0x03e0)|((cB1 >> 19)&0x001f)) |\n'
+            f'{ind}                   ((uint32_t)((((cR1+difR) >> 9)&0x7c00)|(((cG1+difG) >> 14)&0x03e0)|(((cB1+difB) >> 19)&0x001f))<<16);\n'
+            f'{ind}  GetShadeTransCol32((uint32_t *)&psxDst[(i<<dshift)+j], col32);\n'
+            f'{ind}  cR1+=difR2; cG1+=difG2; cB1+=difB2;\n'
+            f'{ind} }}\n'
+            f'{ind}if(j==xmax)\n'
+            f'{ind} GetShadeTransCol(&psxDst[(i<<dshift)+j],((cR1 >> 9)&0x7c00)|((cG1 >> 14)&0x03e0)|((cB1 >> 19)&0x001f));'
+        )
+    out_t = pat.sub(repl, t)
+    assert n_hit[0] == 1, f'pair_drawpoly3gi expected 1 hit, got {n_hit[0]}'
+    return out_t
+
+def pair_gt_semi(t):
+    t, n_if = re.subn(r'if\(!bCheckMask && !DrawSemiTrans && !iDither\)',
+                      'if(!bCheckMask && !iDither)', t)
+    assert n_if == 1, f'expected 1 FASTSOLID guard, got {n_if}'
+    t, n_gx = re.subn(r'sr_gtx32\(([^;]+), lSetMask\);',
+                      r'if(__builtin_expect(!DrawSemiTrans, 1)) sr_gtx32(\1, lSetMask);\n       else sr_gtx32_semi(\1, GlobalTextABR, lSetMask);', t)
+    assert n_gx == 1, f'expected 1 sr_gtx32 call, got {n_gx}'
+    t, n_s = re.subn(r'GetTextureTransColGX_S\(([^;]+)\);',
+                     r'if(__builtin_expect(!DrawSemiTrans, 1)) GetTextureTransColGX_S(\1); else GetTextureTransColGX(\1);', t)
+    assert n_s == 2, f'expected 2 GetTextureTransColGX_S calls, got {n_s}'
+    return t
+
+for gf in ('drawPoly3TGEx4', 'drawPoly4TGEx4', 'drawPoly3TGEx8', 'drawPoly4TGEx8'):
+    text = patch_func(text, gf, pair_gt_semi)
+
+text = patch_func(text, 'drawPoly3Gi', pair_drawpoly3gi)
+text = patch_func(text, 'GetTextureTransColGX_S', lambda t: t.replace('static inline void GetTextureTransColGX_S(', 'SR_AI void GetTextureTransColGX_S(', 1))
+for sec_fn in ('LeftSection_GT', 'RightSection_GT', 'LeftSection_GT4', 'RightSection_GT4'):
+    text = patch_func(text, sec_fn, lambda t: t.replace('static inline ', 'static __attribute__((noinline)) ', 1))
+for nr_fn in ('NextRow_GT', 'NextRow_GT4'):
+    text = patch_func(text, nr_fn, lambda t: t.replace('static inline ', 'SR_AI ', 1))
+
 open(OUT, 'w', newline='\n').write(text + '\n')
 print('wrote', OUT, len(text), 'bytes')
 for bad in ['psxVuw', 'psxVub', 'FASTSOLID']:

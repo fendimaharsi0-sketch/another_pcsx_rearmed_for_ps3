@@ -201,10 +201,9 @@ static const char *option_value(const char *key)
     if (!strcmp(key, "pcsx_rearmed_display_fps_v2")) return "disabled";
     if (!strcmp(key, "pcsx_rearmed_spu_interpolation")) return "simple";
     if (!strcmp(key, "pcsx_rearmed_spu_reverb")) return "enabled";
-    /* the GPU renderer's hooks run wherever the software renderer runs: keep it
-       on this thread while the RSX renderer is on */
+    /* the GPU and SPU renderers' hooks/capture must stay on the emulating thread */
     if (!strcmp(key, "pcsx_rearmed_gpu_thread_rendering"))
-        return cfg.gpu_thread && !cfg_rsx_on() ? "enabled" : "disabled";
+        return cfg.gpu_thread && !cfg_rsx_on() && !cfg_spu_on() ? "enabled" : "disabled";
     if (!strcmp(key, "pcsx_rearmed_show_overscan")) return "disabled";
     if (!strcmp(key, "pcsx_rearmed_screen_centering")) return "auto";
     if (!strcmp(key, "pcsx_rearmed_vibration")) return "enabled";   /* the Vibration setting: input.c */
@@ -259,7 +258,13 @@ static bool env_cb(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER: {
         struct retro_framebuffer *fb = data;
         size_t pitch;
-        if (fb->width > 1024 || fb->height > 512) return false;
+        unsigned fw, fh;
+        if (!fb) return false;
+        /* the slot is sized for the SPU renderer's enhanced frames (up to
+           2048x1024); a frame that does not fit is refused, and the core then
+           uses its own buffer, which video_draw_frame copies in */
+        video_frame_limits(&fw, &fh);
+        if (fb->width > fw || fb->height > fh) return false;
         fb->data = video_frame_buffer(&pitch);
         fb->pitch = pitch;
         fb->format = RETRO_PIXEL_FORMAT_XRGB8888;
@@ -696,6 +701,7 @@ void game_snapshot_take(void)
     thumb_w = 160; thumb_h = cfg.widescreen ? 90 : 120;
     if (!video_snapshot(thumb_now, thumb_w, thumb_h)) thumb_w = 0;
 }
+
 static void thumb_write(int slot)
 {
     char path[600];
@@ -830,6 +836,8 @@ const char *game_state_info(int slot, char *out, size_t n)
 
 void game_reset(void) { retro_reset(); }
 int game_dump_vram(void) { return hooks_dump_vram(game_name[0] ? game_name : "unknown"); }
+/* the SPU workers serve FMV decoding and the SPU smoothing filter. The SPU
+   polygon renderer needs 4 of the 6 SPUs while it runs, so this settles for 2. */
 /* The 6 SPUs are shared. The FMV decoder (and the SPU smoothing filter) need 2
    of them; the polygon renderer takes everything that is left, so it runs with
    6 while no video is playing and gives 2 back while one is. Called when the
@@ -1008,8 +1016,8 @@ static void run_game(const char *path)
         psx_debug_trace = cfg.debug_log;
     }
     logf_("%s " APP_VERSION " (" BUILD_BRANCH "@" BUILD_COMMIT "), built " __DATE__ " " __TIME__ "\n", APP_TITLE);
-    logf_("settings: cpu %s, renderer %gx, auto %d, filter %d, aspect %d, frameskip %d, dither %d, fps %d, gpu thread %d\n",
-          cfg.dynarec ? "dynarec" : "interp", (double)cfg.gpu_scale / 2.0, cfg.gpu_res_target, cfg.filter, cfg.aspect, cfg.frameskip, cfg.dithering,
+    logf_("settings: cpu %s, renderer %s, auto %d, filter %d, aspect %d, frameskip %d, dither %d, fps %d, gpu thread %d\n",
+          cfg.dynarec ? "dynarec" : "interp", cfg_renderer_name(), cfg.gpu_res_target, cfg.filter, cfg.aspect, cfg.frameskip, cfg.dithering,
           cfg.show_fps, cfg.gpu_thread);
     logf_("loading %s (%s)\n", is_bios ? "BIOS menu" : path, !cfg.dynarec ? "interpreter" : cfg.dynarec_thread ? "dynarec, compiling on the second thread" : "dynarec");
     logf_("BIOS: %s%s\n", hooks_bios_status(), cfg.boot_logo ? (hooks_bios_present() ? ", PS1 logo on" : ", PS1 logo needs a BIOS") : "");
@@ -1229,7 +1237,7 @@ static void run_game(const char *path)
                       "(GPU %.2f, sound %.2f, CPU and rest %.2f), audio buffered %u, empty audio blocks %u, renderer %s%s\n",
                       fps_shown, speed_shown, disp_hz, emu_ms, emu_max / 1000.0, gpu_ms, spu_ms, emu_ms - gpu_ms - spu_ms,
                       audio_fill(), audio_underruns(), frame.gpu ? "RSX" : "software",
-                      cfg.gpu_thread && !cfg_rsx_on() ? " + GPU thread" : "");
+                      cfg.gpu_thread && !cfg_rsx_on() && !cfg_spu_on() ? " + GPU thread" : "");
                 emu_us = emu_max = 0; emu_runs = 0;
                 if (cfg.low_latency) {
                     logf_("low latency: %s now; frames that missed their refresh %u, resumed %u times (10 s); "
@@ -1299,8 +1307,8 @@ static int app_main(void)
     watchdog_start();
     config_load();
     log_ready();                        /* log files only with Debug log on */
-    logf_("settings: cpu %s, renderer %gx, auto %d, filter %d, aspect %d, frameskip %d, dither %d, fps %d\n",
-          cfg.dynarec ? "dynarec" : "interp", (double)cfg.gpu_scale / 2.0, cfg.gpu_res_target, cfg.filter, cfg.aspect, cfg.frameskip, cfg.dithering, cfg.show_fps);
+    logf_("settings: cpu %s, renderer %s, auto %d, filter %d, aspect %d, frameskip %d, dither %d, fps %d\n",
+          cfg.dynarec ? "dynarec" : "interp", cfg_renderer_name(), cfg.gpu_res_target, cfg.filter, cfg.aspect, cfg.frameskip, cfg.dithering, cfg.show_fps);
     log_memory("start");
     {
         sys_ppu_thread_stack_t si;
