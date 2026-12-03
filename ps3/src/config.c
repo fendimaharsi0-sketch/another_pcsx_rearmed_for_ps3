@@ -154,6 +154,7 @@ static int read_file(const char *path, settings_t *s, int game)
         if (!strcmp(k, "bios")) snprintf(s->bios_file, sizeof s->bios_file, "%s", eq);
         if (!strcmp(k, "version")) version = atoi(eq);
     }
+    if (!game) s->spu_prio = 100;   /* SPU priority is hidden from menu; ensure Normal (100) so audio isn't starved */
     if (!seen_cd_speed && (legacy_turbo == 0 || legacy_turbo == 1))
         s->cd_speed = legacy_turbo ? 2 : 0;
     /* gpu_scale re-encoding (version 3): old files store whole steps 0..5

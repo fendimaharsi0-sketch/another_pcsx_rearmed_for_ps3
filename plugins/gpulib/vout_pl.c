@@ -113,6 +113,10 @@ int vout_update(struct psx_gpu *gpu, int src_x, int src_y)
       src_x2 *= 2;
     }
     stride = 2048;
+  } else if (gpu->state.enhancement_was_active) {
+    /* Leaving 2x/1.5x mode right before presenting native VRAM: flush any
+       deferred hiVuw -> psxVuw downsamples so the first 1x frame is current. */
+    renderer_update_caches(0, 0, 1024, 512, 2);
   }
 
   // gpu_unai skips drawing odd lines

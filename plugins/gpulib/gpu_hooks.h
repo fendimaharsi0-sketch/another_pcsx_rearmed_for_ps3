@@ -53,9 +53,13 @@ void hr_stats(unsigned long long *up_px, unsigned *up_n,
 /* downsample the texture rects the recorded polygons will read (2x fast mode).
  * dfxvideo only; the SPU renderer calls it once per batch, before sending it. */
 void gpulib_hr_flush(void);
+/* downsample a rect of the 2x shadow buffer back into native VRAM if dirty */
+void gpulib_hr_sync_rect(int x, int y, int w, int h);
 /* the SPU polygon renderer: wait for the SPUs without submitting the recorded
  * prims, so the flush above can write native VRAM first */
 void spr_wait_inflight(void);
+/* hand over any recorded primitives asynchronously without waiting */
+void spr_flush(void);
 /* a CPU->VRAM transfer is in progress (it may span several frames): its rect
  * already holds newer data in the core's VRAM than a front-end copy has */
 int gpulib_pending_write(int *x, int *y, int *w, int *h);

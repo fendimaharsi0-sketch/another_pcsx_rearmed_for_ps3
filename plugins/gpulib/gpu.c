@@ -941,6 +941,7 @@ static noinline void flush_cmd_buffer(struct psx_gpu *gpu)
     if (!gpu->dma.h && gpu->gpu_state_change)
       gpu->gpu_state_change(PGS_PRIMITIVE_START, cycles_last);
   }
+  spr_flush();
 }
 
 uint64_t gpulib_prof_ticks[2];
@@ -1007,6 +1008,7 @@ static void GPUwriteDataMem_(uint32_t *mem, int count)
     log_anomaly(&gpu, "GPUwriteDataMem: discarded %d/%d words\n", left, count);
 
   sync_ecmds_status_bits(&gpu);
+  spr_flush();
 }
 
 void GPUwriteData(uint32_t data)
@@ -1096,6 +1098,7 @@ static long GPUdmaChain_(uint32_t *rambase, uint32_t start_addr,
   }
 
   sync_ecmds_status_bits(&gpu);
+  spr_flush();
 
   //printf(" -> %d %d\n", cpu_cycles_sum, cpu_cycles_last);
   gpu.state.last_list.frame = *gpu.state.frame_count;
@@ -1370,6 +1373,7 @@ void SysPrintf(const char *fmt, ...)
 // vim:shiftwidth=2:expandtab
 
 struct gpu_frontend_hooks gpu_frontend_hooks;
+__attribute__((weak)) void spr_flush(void) {}
 int gpulib_pending_write(int *x, int *y, int *w, int *h)
 {
   if (!gpu.dma.h || gpu.dma_start.is_read)

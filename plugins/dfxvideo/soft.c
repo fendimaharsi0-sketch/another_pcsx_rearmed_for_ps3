@@ -958,6 +958,79 @@ static void spr_cap_poly(int nv,int pk,int tp,const short *x,const short *y,
  if(p.y1<p.y0) return;
  spr_cap_add(&p);
 }
+static int spr_cap_tile_2x(short x0,short y0,short x1,short y1,unsigned short col)
+{
+ spu_prim_t p;
+ if(!(hiOn && hr_mode==1 && spr_render_on && spr_hires_ready())) return 0;
+ if(y0>y1 || x0>x1) return 1;
+ if(x1<drawX || y1<drawY || x0>drawW || y0>drawH) return 1;
+ x1=min(x1,drawW+1); y1=min(y1,drawH+1);
+ x0=max(x0,drawX);   y0=max(y0,drawY);
+ if(y0>=512 || x0>1023) return 1;
+ if(y1>512) y1=512; if(x1>1024) x1=1024;
+ if(x1<=x0 || y1<=y0) return 1;
+ hr_dirty_add(x0,y0,x1,y1);
+ memset(&p,0,sizeof p);
+ p.pk=5; spr_cap_common(&p); p.hi=1;
+ p.x[0]=x0<<1; p.y[0]=y0<<1; p.x[1]=x1<<1; p.y[1]=y1<<1;
+ p.clip[0]=drawX<<1; p.clip[1]=drawY<<1; p.clip[2]=(drawW<<1)+1; p.clip[3]=(drawH<<1)+1;
+ p.col[0]=col; p.y0=p.y[0]; p.y1=p.y[1]-1;
+ spr_cap_add(&p);
+ return 1;
+}
+static inline int spr_can_cap_sprt_2x(void)
+{
+ return hiOn && hr_mode == 1 && !bUsingTWin && !usMirror && spr_render_on && spr_hires_ready();
+}
+static int spr_cap_sprt_2x(const unsigned char *baseAddr, short w, short h, int32_t tx, int32_t ty)
+{
+ spu_prim_t p;
+ const uint32_t *gpuData = (const uint32_t *)baseAddr;
+ uint32_t gd2;
+ int32_t sprtX, sprtY, sprtW = w, sprtH = h, textX0 = tx, textY0 = ty + GlobalTextAddrY;
+ if (!spr_can_cap_sprt_2x()) return 0;
+ sprtX = lx0 + PSXDisplay.DrawOffset.x;
+ sprtY = ly0 + PSXDisplay.DrawOffset.y;
+ if (sprtX > drawW || sprtY > drawH) return 1;
+ if (sprtY < drawY) {
+  if ((sprtY + sprtH) < drawY) return 1;
+  sprtH -= (drawY - sprtY);
+  textY0 += (drawY - sprtY);
+  sprtY = drawY;
+ }
+ if (sprtX < drawX) {
+  if ((sprtX + sprtW) < drawX) return 1;
+  sprtW -= (drawX - sprtX);
+  textX0 += (drawX - sprtX);
+  sprtX = drawX;
+ }
+ if ((sprtY + sprtH) > drawH) sprtH = drawH - sprtY + 1;
+ if ((sprtX + sprtW) > drawW) sprtW = drawW - sprtX + 1;
+ if (sprtX < 0) { textX0 -= sprtX; sprtW += sprtX; sprtX = 0; }
+ if (sprtY < 0) { textY0 -= sprtY; sprtH += sprtY; sprtY = 0; }
+ if (sprtW <= 0 || sprtH <= 0) return 1;
+ if (sprtX >= 1024 || sprtY >= 512) return 1;
+ if (sprtX + sprtW > 1024) sprtW = 1024 - sprtX;
+ if (sprtY + sprtH > 512)  sprtH = 512 - sprtY;
+ if (sprtW <= 0 || sprtH <= 0) return 1;
+ hr_dirty_add(sprtX, sprtY, sprtX + sprtW, sprtY + sprtH);
+ gd2 = GETLE32(&gpuData[2]);
+ memset(&p, 0, sizeof p);
+ p.pk = 4; p.tp = GlobalTextTP;
+ spr_cap_common(&p); p.hi = 1;
+ p.x[0] = (short)sprtX; p.y[0] = (short)sprtY;
+ p.x[1] = 0; p.y[1] = 0;
+ p.tx[0] = (short)textX0; p.ty[0] = (short)textY0;
+ p.tx[1] = (short)sprtW;  p.ty[1] = (short)sprtH;
+ p.clx = (short)((gd2 >> 12) & 0x3f0);
+ p.cly = (short)((gd2 >> 22) & 511);
+ p.col[0] = (int)gd2;
+ p.clip[0] = 0; p.clip[1] = 0; p.clip[2] = 2047; p.clip[3] = 1023;
+ p.y0 = (short)(sprtY << 1);
+ p.y1 = (short)(((sprtY + sprtH) << 1) - 1);
+ spr_cap_add(&p);
+ return 1;
+}
 /* Sprites and translucent tiles are drawn by the PPU, in 1x as in 2x: the SPU
    offloading is for the heavy 3D scenes, and the PPU's own sprite/tile code is the
    one the game was written against. The handlers below only drain first. */
@@ -965,6 +1038,7 @@ static void spr_cap_poly(int nv,int pk,int tp,const short *x,const short *y,
 static void FillSoftwareAreaTrans(short x0,short y0,short x1, // FILL AREA TRANS
                       short y1,unsigned short col)
 {
+ if(spr_cap_tile_2x(x0,y0,x1,y1,col)) return;
  if(spr_render_on) spr_cap_sync();   /* drawn by the PPU: the SPUs must be off VRAM first */
  short j,i,dx,dy;
 

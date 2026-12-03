@@ -7,6 +7,16 @@
 #include "poly_job.h"
 
 #ifdef __SPU__
+ #include <spu_intrinsics.h>
+ #ifndef SR_AI
+  #define SR_AI static inline __attribute__((always_inline))
+ #endif
+ SR_AI uint32_t sr_bswap32(uint32_t v)
+ {
+  const vec_uchar16 bsw = (vec_uchar16){3,2,1,0, 7,6,5,4, 11,10,9,8, 15,14,13,12};
+  vec_uint4 x = spu_promote(v, 0);
+  return spu_extract(spu_shuffle(x, x, bsw), 0);
+ }
  #define GETLE16(p) (__builtin_bswap16(*(const unsigned short *)(p)))
  #define PUTLE16(p, v) do { *(unsigned short *)(p) = __builtin_bswap16((unsigned short)(v)); } while (0)
  #define SWAP16_C(x) ((((x) >> 8) & 0xff) | (((x) << 8) & 0xff00))
@@ -16,7 +26,7 @@
  #define HOST2LE16(x) __builtin_bswap16((unsigned short)(x))
  #endif
  #ifndef HOST2LE32
- #define HOST2LE32(x) __builtin_bswap32((uint32_t)(x))
+ #define HOST2LE32(x) sr_bswap32((uint32_t)(x))
  #endif
 #else
  #define GETLE16(p) (*(const unsigned short *)(p))
@@ -31,16 +41,21 @@
 #endif
 
 
+#ifndef SR_AI
+ #define SR_AI static inline __attribute__((always_inline))
+#endif
+
 typedef uint32_t __attribute__((may_alias)) u32a;
-/* 32-bit "two pixel" access built from halfwords so odd (2-byte aligned) addresses work on the SPU */
-static inline uint32_t spu_ld32(const void *p) {
+/* aligned 32-bit halfword-pair access on the SPU: single load/store + inline shufb
+   bswap without out-of-line libgcc calls */
+SR_AI uint32_t spu_ld32(const void *p) {
 #ifdef __SPU__
-    if (!((uintptr_t)p & 3)) return __builtin_bswap32(*(const u32a *)p);   /* aligned: one load + one swap */
+    if (__builtin_expect(!((uintptr_t)p & 3), 1)) return sr_bswap32(*(const u32a *)p);
 #endif
     const unsigned short *h = (const unsigned short *)p; return (uint32_t)GETLE16(h) | ((uint32_t)GETLE16(h + 1) << 16); }
-static inline void spu_st32(void *p, uint32_t v) {
+SR_AI void spu_st32(void *p, uint32_t v) {
 #ifdef __SPU__
-    if (!((uintptr_t)p & 3)) { *(u32a *)p = __builtin_bswap32(v); return; }
+    if (__builtin_expect(!((uintptr_t)p & 3), 1)) { *(u32a *)p = sr_bswap32(v); return; }
 #endif
     unsigned short *h = (unsigned short *)p; PUTLE16(h, v & 0xffff); PUTLE16(h + 1, v >> 16); }
 #define GETLE32(p) spu_ld32(p)
@@ -103,14 +118,30 @@ static uint32_t spr_gd2;
 static struct { struct { short x, y; } DrawOffset; } PSXDisplay;
 
 extern unsigned short sr_clutv[256];
+extern unsigned short sr_clut8[256];
 static void sr_clut_load(unsigned base, unsigned n);
 static void sr_mod_build(void);
 #define TEXB_SRC(e) TEXB(YAdjust + (e))
 /* TEXB(byteOffset) / TEXW(wordIndex) come from the includer */
 
-static int spu_spr_fast(int sx, int sy, int sw, int sh, int tx0, int ty0);
+SR_AI void sr_gtx32(uint32_t *pdest, uint32_t color, int32_t m1_s, int32_t m2_s, int32_t m3_s, uint32_t lset);
+SR_AI void sr_shade32_abr(uint32_t *pdest, uint32_t color, int abr, uint32_t lset);
+static void sr_gtx32_semi(uint32_t *pdest, uint32_t color, int32_t m1_s, int32_t m2_s, int32_t m3_s, int abr, uint32_t lset);
+#ifndef SR_TEXB2
+ #define SR_TEXB2
+ SR_AI void sr_texb2(uint32_t o1, uint32_t o2, short *c1, short *c2) { *c1 = TEXB(o1); *c2 = TEXB(o2); }
+#endif
+#ifndef SR_SPAN_DIV
+ #define SR_SPAN_DIV
+ SR_AI void sr_span_div2(int32_t du, int32_t dv, int32_t num, int32_t *ox, int32_t *oy) { *ox = du / num; *oy = dv / num; }
+ SR_AI void sr_span_div5(int32_t du, int32_t dv, int32_t dR, int32_t dG, int32_t dB, int32_t num,
+                         int32_t *ox, int32_t *oy, int32_t *oR, int32_t *oG, int32_t *oB) {
+     *ox = du / num; *oy = dv / num; *oR = dR / num; *oG = dG / num; *oB = dB / num;
+ }
+#endif
 #include "poly_soft_gen.inc"
 
+#ifdef SPU_ENABLE_SPRITES
 /* Sprite rows for 4-bit / 8-bit CLUT textures: texels are streamed straight out of the texture cache one
  * 128-byte line at a time (no per-texel cache lookup).
  * mode 0: opaque 4-bit via the per-sprite colour table, 1: GetTextureTransColG_S (opaque, modulated). */
@@ -190,7 +221,75 @@ static int spu_spr_fast(int sx, int sy, int sw, int sh, int tx0, int ty0)
     }
     return 1;
 }
+#endif
 
+
+static void spu_draw_sprite_2x(const spu_prim_t *p, int by0, int by1)
+{
+    int sx = p->x[0], sy = p->y[0], sw = p->tx[1], sh = p->ty[1];
+    int tx0 = p->tx[0], ty0 = p->ty[0], tp = p->tp;
+    int y2a = (sy << 1) < by0 ? by0 : (sy << 1);
+    int y2b = ((sy + sh) << 1) > by1 ? by1 : ((sy + sh) << 1);
+    int y2, cx;
+    if (y2a >= y2b || sw <= 0) return;
+    if (tp == 0 && !bCheckMask && !DrawSemiTrans) sr_mod_build();
+    for (y2 = y2a; y2 < y2b; ) {
+        int cy = (y2 >> 1) - sy;
+        int pair_rows = (!g_il && !(y2 & 1) && (y2 + 1 < y2b) && !bCheckMask && !DrawSemiTrans);
+        uint32_t *d0 = (uint32_t *)(psxDst + (y2 << dshift) + (sx << 1));
+        uint32_t *d1 = d0 + 1024;
+        if (!pair_rows && checkInterlace(y2)) { y2++; continue; }
+        if (tp == 0) {
+            uint32_t row_off = ((uint32_t)(ty0 + cy) << 11) + ((uint32_t)GlobalTextAddrX << 1);
+            if (pair_rows) {
+                for (cx = 0; cx < sw; cx++) {
+                    int tx = tx0 + cx;
+                    unsigned idx = (TEXB(row_off + ((uint32_t)tx >> 1)) >> ((tx & 1) << 2)) & 0xfu;
+                    uint32_t m = sr_modv[idx];
+                    if (m) {
+                        uint32_t v = (m & 0xffffu) | (m << 16);
+                        spu_st32(&d0[cx], v);
+                        *(u32a *)&d1[cx] = *(const u32a *)&d0[cx];
+                    }
+                }
+                y2 += 2; continue;
+            }
+            for (cx = 0; cx < sw; cx++) {
+                int tx = tx0 + cx;
+                unsigned idx = (TEXB(row_off + ((uint32_t)tx >> 1)) >> ((tx & 1) << 2)) & 0xfu;
+                unsigned short c = sr_clutv[idx];
+                if (c) GetTextureTransColG32(&d0[cx], ((uint32_t)c << 16) | c);
+            }
+        } else if (tp == 1) {
+            uint32_t row_off = ((uint32_t)(ty0 + cy) << 11) + ((uint32_t)GlobalTextAddrX << 1) + (uint32_t)tx0;
+            if (pair_rows) {
+                int32_t pm1 = (g_m1 << 16) | (g_m1 & 0xffff), pm2 = (g_m2 << 16) | (g_m2 & 0xffff), pm3 = (g_m3 << 16) | (g_m3 & 0xffff);
+                for (cx = 0; cx < sw; cx++) {
+                    unsigned short c = sr_clut8[TEXB(row_off + (uint32_t)cx)];
+                    if (!c) continue;
+                    if (g_plain) spu_st32(&d0[cx], (((uint32_t)c << 16) | c) | lSetMask);
+                    else         sr_gtx32(&d0[cx], ((uint32_t)c << 16) | c, pm1, pm2, pm3, lSetMask);
+                    *(u32a *)&d1[cx] = *(const u32a *)&d0[cx];
+                }
+                y2 += 2; continue;
+            }
+            for (cx = 0; cx < sw; cx++) {
+                unsigned short c = sr_clut8[TEXB(row_off + (uint32_t)cx)];
+                if (c) GetTextureTransColG32(&d0[cx], ((uint32_t)c << 16) | c);
+            }
+        } else {
+            uint32_t row_widx = ((uint32_t)(ty0 + cy) << 10) + (uint32_t)GlobalTextAddrX + (uint32_t)tx0;
+            for (cx = 0; cx < sw; cx++) {
+                unsigned short c = TEXW(row_widx + (uint32_t)cx);
+                if (!c) continue;
+                GetTextureTransColG32(&d0[cx], ((uint32_t)c << 16) | c);
+                if (pair_rows) *(u32a *)&d1[cx] = *(const u32a *)&d0[cx];
+            }
+            if (pair_rows) { y2 += 2; continue; }
+        }
+        y2++;
+    }
+}
 
 /* tile: mirrors FillSoftwareAreaTrans() after its clipping (done on the PPU); only rows of this band are drawn */
 static void spu_fill_tile(const spu_prim_t *p, int by0, int by1)
@@ -252,6 +351,8 @@ static void spu_draw_poly(const spu_prim_t *p, int by0, int by1)
     lx0 = x[0]; ly0 = y[0]; lx1 = x[1]; ly1 = y[1]; lx2 = x[2]; ly2 = y[2]; lx3 = x[3]; ly3 = y[3];
 
     if (p->pk == 5) { spu_fill_tile(p, by0, by1); return; }
+    if (p->pk == 4 && p->hi == 1) { spu_draw_sprite_2x(p, by0, by1); return; }
+#ifdef SPU_ENABLE_SPRITES
     if (p->pk == 4) {
         GlobalTextTP = tp; spr_gd2 = (uint32_t)c[0];
         PSXDisplay.DrawOffset.x = x[1]; PSXDisplay.DrawOffset.y = y[1];
@@ -259,6 +360,9 @@ static void spu_draw_poly(const spu_prim_t *p, int by0, int by1)
         DrawSoftwareSprite((short)tx[1], (short)ty[1], tx[0], ty[0]);
         return;
     }
+#else
+    if (p->pk == 4) return;
+#endif
     if (p->nv == 3) {
         switch (p->pk) {
         case 0: drawPoly3Fi(x[0], y[0], x[1], y[1], x[2], y[2], c[0]); break;

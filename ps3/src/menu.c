@@ -515,7 +515,7 @@ static const char *set_page_titles[NPAGES] = {
     "Performance", "Picture", "Media & Audio", "Controls", "System & Saves", "Color Correct", "PGXP", "Theme UI"
 };
 static const int set_page_items[NPAGES][10] = {
-    { 0, 16, 21, 8, 11, 28, 43, 46 },           /* Performance: CPU, PS1 CPU speed, Speed limit, Frame skip, GPU thread, Turbo CD, Low latency, SPU priority */
+    { 0, 16, 21, 8, 11, 28, 43 },               /* Performance: CPU, PS1 CPU speed, Speed limit, Frame skip, GPU thread, Turbo CD, Low latency (46 SPU priority hidden) */
     { 1, 36, 2, 3, 4, 5, 6, 7, 9, 10 },      /* Picture: Renderer, Auto resolution, Texture filter, Sprite filter, Picture filter, Aspect, Widescreen, Screen size, Dithering, Show FPS */
     { 15, 18, 17 },                          /* Media & Audio: FMV decoding, Skip intro videos, Sound when slow */
     { 12, 13, 14, 27 },                      /* Controls: Left stick as D-pad, Right stick as buttons, Vibration, Analog joystick */
@@ -524,8 +524,8 @@ static const int set_page_items[NPAGES][10] = {
     { 35, 41, 42 },                           /* PGXP: PGXP (steadier 3D), PGXP culling correction, PGXP seam fill */
     { 38, 39, 40 },                          /* Theme UI: Menu shape, Cover, Color preset */
 };
-static const int set_page_counts[NPAGES] = { 8, 10, 3, 4, 10, 7, 3, 3 };
-typedef char set_pages_cover_all[(8 + 10 + 3 + 4 + 10 + 7 + 3 + 3 == NSET) ? 1 : -1];
+static const int set_page_counts[NPAGES] = { 7, 10, 3, 4, 10, 7, 3, 3 };
+typedef char set_pages_cover_all[(7 + 10 + 3 + 4 + 10 + 7 + 3 + 3 == NSET - 1) ? 1 : -1];
 /* per-page cursor memory: the row each page was left on (reset on panel open) */
 static int set_page_row[NPAGES];
 static int set_page_of(int g)

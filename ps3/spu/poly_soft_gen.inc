@@ -157,7 +157,7 @@ static inline void GetShadeTransCol(unsigned short * pdest,unsigned short color)
  else PUTLE16(pdest, color|sSetMask);
 }  
 
-static inline void GetShadeTransCol32(uint32_t * pdest,uint32_t color)
+static __attribute__((noinline)) void GetShadeTransCol32_slow(uint32_t * pdest,uint32_t color)
 {
  if(DrawSemiTrans)
   {
@@ -242,65 +242,69 @@ static inline void GetShadeTransCol32(uint32_t * pdest,uint32_t color)
   }
 }  
 
-static inline void GetTextureTransColG32(uint32_t * pdest,uint32_t color)
+SR_AI void GetShadeTransCol32(uint32_t *pdest, uint32_t color)
+{
+ if(!bCheckMask) {
+  if(!DrawSemiTrans) { PUTLE32(pdest, color|lSetMask); return; }
+  if(GlobalTextABR==0) { PUTLE32(pdest, (((GETLE32(pdest)&0x7bde7bde)>>1)+((color&0x7bde7bde)>>1))|lSetMask); return; }
+  sr_shade32_abr(pdest, color, GlobalTextABR, lSetMask); return;
+ }
+ GetShadeTransCol32_slow(pdest, color);
+}
+
+static __attribute__((noinline)) void GetTextureTransColG32_slow(uint32_t * pdest,uint32_t color)
 {
  int32_t r,g,b,l;
 
  if(color==0) return;
- if(g_plain && !(DrawSemiTrans && (color&0x80008000)))   /* unmodulated, no mask: result is the texel itself */
-  {
-   uint32_t o=color|lSetMask;
-   if((color&0xffff)==0    ) {PUTLE32(pdest, (GETLE32(pdest)&0xffff)|(o&0xffff0000));return;}
-   if((color&0xffff0000)==0) {PUTLE32(pdest, (GETLE32(pdest)&0xffff0000)|(o&0xffff));return;}
-   PUTLE32(pdest, o); return;
-  }
 
  l=lSetMask|(color&0x80008000);
 
  if(DrawSemiTrans && (color&0x80008000))
   {
+   uint32_t dst_ = GETLE32(pdest);
    if(GlobalTextABR==0)
     {                 
-     r=((((X32TCOL1(GETLE32(pdest)))+((X32COL1(color)) * g_m1))&0xFF00FF00)>>8);
-     b=((((X32TCOL2(GETLE32(pdest)))+((X32COL2(color)) * g_m2))&0xFF00FF00)>>8);
-     g=((((X32TCOL3(GETLE32(pdest)))+((X32COL3(color)) * g_m3))&0xFF00FF00)>>8);
+     r=((((X32TCOL1(dst_))+((X32COL1(color)) * g_m1))&0xFF00FF00)>>8);
+     b=((((X32TCOL2(dst_))+((X32COL2(color)) * g_m2))&0xFF00FF00)>>8);
+     g=((((X32TCOL3(dst_))+((X32COL3(color)) * g_m3))&0xFF00FF00)>>8);
     }
    else
    if(GlobalTextABR==1)
     {
-     r=(X32COL1(GETLE32(pdest)))+(((((X32COL1(color)))* g_m1)&0xFF80FF80)>>7);
-     b=(X32COL2(GETLE32(pdest)))+(((((X32COL2(color)))* g_m2)&0xFF80FF80)>>7);
-     g=(X32COL3(GETLE32(pdest)))+(((((X32COL3(color)))* g_m3)&0xFF80FF80)>>7);
+     r=(X32COL1(dst_))+(((((X32COL1(color)))* g_m1)&0xFF80FF80)>>7);
+     b=(X32COL2(dst_))+(((((X32COL2(color)))* g_m2)&0xFF80FF80)>>7);
+     g=(X32COL3(dst_))+(((((X32COL3(color)))* g_m3)&0xFF80FF80)>>7);
     }
    else
    if(GlobalTextABR==2)
     {
      int32_t t;
      r=(((((X32COL1(color)))* g_m1)&0xFF80FF80)>>7);
-     t=(GETLE32(pdest)&0x001f0000)-(r&0x003f0000); if(t&0x80000000) t=0;
-     r=(GETLE32(pdest)&0x0000001f)-(r&0x0000003f); if(r&0x80000000) r=0;
+     t=(dst_&0x001f0000)-(r&0x003f0000); if(t&0x80000000) t=0;
+     r=(dst_&0x0000001f)-(r&0x0000003f); if(r&0x80000000) r=0;
      r|=t;
 
      b=(((((X32COL2(color)))* g_m2)&0xFF80FF80)>>7);
-     t=((GETLE32(pdest)>>5)&0x001f0000)-(b&0x003f0000); if(t&0x80000000) t=0;
-     b=((GETLE32(pdest)>>5)&0x0000001f)-(b&0x0000003f); if(b&0x80000000) b=0;
+     t=((dst_>>5)&0x001f0000)-(b&0x003f0000); if(t&0x80000000) t=0;
+     b=((dst_>>5)&0x0000001f)-(b&0x0000003f); if(b&0x80000000) b=0;
      b|=t;
 
      g=(((((X32COL3(color)))* g_m3)&0xFF80FF80)>>7);
-     t=((GETLE32(pdest)>>10)&0x001f0000)-(g&0x003f0000); if(t&0x80000000) t=0;
-     g=((GETLE32(pdest)>>10)&0x0000001f)-(g&0x0000003f); if(g&0x80000000) g=0;
+     t=((dst_>>10)&0x001f0000)-(g&0x003f0000); if(t&0x80000000) t=0;
+     g=((dst_>>10)&0x0000001f)-(g&0x0000003f); if(g&0x80000000) g=0;
      g|=t;
     }
    else
     {
 #ifdef HALFBRIGHTMODE3
-     r=(X32COL1(GETLE32(pdest)))+(((((X32BCOL1(color))>>2)* g_m1)&0xFF80FF80)>>7);
-     b=(X32COL2(GETLE32(pdest)))+(((((X32BCOL2(color))>>2)* g_m2)&0xFF80FF80)>>7);
-     g=(X32COL3(GETLE32(pdest)))+(((((X32BCOL3(color))>>2)* g_m3)&0xFF80FF80)>>7);
+     r=(X32COL1(dst_))+(((((X32BCOL1(color))>>2)* g_m1)&0xFF80FF80)>>7);
+     b=(X32COL2(dst_))+(((((X32BCOL2(color))>>2)* g_m2)&0xFF80FF80)>>7);
+     g=(X32COL3(dst_))+(((((X32BCOL3(color))>>2)* g_m3)&0xFF80FF80)>>7);
 #else
-     r=(X32COL1(GETLE32(pdest)))+(((((X32ACOL1(color))>>1)* g_m1)&0xFF80FF80)>>7);
-     b=(X32COL2(GETLE32(pdest)))+(((((X32ACOL2(color))>>1)* g_m2)&0xFF80FF80)>>7);
-     g=(X32COL3(GETLE32(pdest)))+(((((X32ACOL3(color))>>1)* g_m3)&0xFF80FF80)>>7);
+     r=(X32COL1(dst_))+(((((X32ACOL1(color))>>1)* g_m1)&0xFF80FF80)>>7);
+     b=(X32COL2(dst_))+(((((X32ACOL2(color))>>1)* g_m2)&0xFF80FF80)>>7);
+     g=(X32COL3(dst_))+(((((X32ACOL3(color))>>1)* g_m3)&0xFF80FF80)>>7);
 #endif
     }
 
@@ -349,6 +353,31 @@ static inline void GetTextureTransColG32(uint32_t * pdest,uint32_t color)
  if((color&0xffff0000)==0) {PUTLE32(pdest, (GETLE32(pdest)&0xffff0000)|(((X32PSXCOL(r,g,b))|l)&0xffff));return;}
 
  PUTLE32(pdest, (X32PSXCOL(r,g,b))|l);
+}
+
+SR_AI void GetTextureTransColG32(uint32_t *pdest, uint32_t color)
+{
+ if(color==0) return;
+ if(!bCheckMask) {
+  if(!(DrawSemiTrans && (color&0x80008000))) {
+   if(g_plain) {
+    uint32_t o=color|lSetMask;
+    if(__builtin_expect((color&0xffffu) && (color&0xffff0000u), 1)) {PUTLE32(pdest, o);return;}
+    if((color&0xffff)==0) PUTLE32(pdest, (GETLE32(pdest)&0xffff)|(o&0xffff0000));
+    else                  PUTLE32(pdest, (GETLE32(pdest)&0xffff0000)|(o&0xffff));
+    return;
+   }
+   sr_gtx32(pdest, color, (g_m1<<16)|(g_m1&0xffff), (g_m2<<16)|(g_m2&0xffff), (g_m3<<16)|(g_m3&0xffff), lSetMask);
+   return;
+  }
+  if(g_plain && GlobalTextABR==0 && (color&0x80008000u)==0x80008000u) {
+   PUTLE32(pdest, (((GETLE32(pdest)&0x7bde7bdeu)>>1)+((color&0x7bde7bdeu)>>1))|lSetMask|0x80008000u);
+   return;
+  }
+  sr_gtx32_semi(pdest, color, (g_m1<<16)|(g_m1&0xffff), (g_m2<<16)|(g_m2&0xffff), (g_m3<<16)|(g_m3&0xffff), GlobalTextABR, lSetMask);
+  return;
+ }
+ GetTextureTransColG32_slow(pdest, color);
 }
 
 static inline void GetTextureTransColG(unsigned short * pdest,unsigned short color)
@@ -573,7 +602,7 @@ static inline void GetTextureTransColGX32_S(uint32_t * pdest,uint32_t color,shor
  PUTLE32(pdest, (X32PSXCOL(r,g,b))|lSetMask|(color&0x80008000));
 }
 
-static inline void GetTextureTransColGX_S(unsigned short * pdest,unsigned short color,short m1,short m2,short m3)
+SR_AI void GetTextureTransColGX_S(unsigned short * pdest,unsigned short color,short m1,short m2,short m3)
 {
  int32_t r,g,b;
 
@@ -609,6 +638,7 @@ static inline void GetTextureTransColG_S(unsigned short * pdest,unsigned short c
  PUTLE16(pdest, (XPSXCOL(r,g,b))|l);
 }
 
+#ifdef SPU_ENABLE_SPRITES
 static inline void GetTextureTransColG_SPR(unsigned short * pdest,unsigned short color)
 {
  int32_t r,g,b;unsigned short l;
@@ -673,6 +703,7 @@ static inline void GetTextureTransColG_SPR(unsigned short * pdest,unsigned short
 
  PUTLE16(pdest, (XPSXCOL(r,g,b))|l);
 }
+#endif
 
 static inline void GetTextureTransColG32_S(uint32_t * pdest,uint32_t color)
 {
@@ -697,6 +728,7 @@ static inline void GetTextureTransColG32_S(uint32_t * pdest,uint32_t color)
  PUTLE32(pdest, (X32PSXCOL(r,g,b))|lSetMask|(color&0x80008000));
 }
 
+#ifdef SPU_ENABLE_SPRITES
 static inline void GetTextureTransColG32_SPR(uint32_t * pdest,uint32_t color)
 {
  int32_t r,g,b;
@@ -796,10 +828,19 @@ static inline void GetTextureTransColG32_SPR(uint32_t * pdest,uint32_t color)
 
  PUTLE32(pdest, (X32PSXCOL(r,g,b))|lSetMask|(color&0x80008000));
 }
+#endif
 
 static inline int shl10idiv(int x, int y)
 {
-#ifdef __ARM_ARCH_7A__
+#ifdef __SPU__
+ vec_double2 yd = spu_splats((double)y);
+ vec_float4 yf = spu_roundtf(yd);
+ vec_float4 rf = spu_re(yf);
+ rf = spu_mul(rf, spu_sub(spu_splats(2.0f), spu_mul(yf, rf)));
+ vec_double2 rd = spu_extend(rf);
+ rd = spu_mul(rd, spu_sub(spu_splats(2.0), spu_mul(yd, rd)));
+ return (int)spu_extract(spu_mul(spu_mul(spu_splats((double)x), spu_splats(1024.0)), rd), 0);
+#elif defined(__ARM_ARCH_7A__)
  // rearmed: let's use VFP divider instead
  float r = 1024.0f * (float)x / (float)y;
  return (int)r;
@@ -862,6 +903,23 @@ static inline BOOL NextRow_F(void)
  return FALSE;
 }
 
+
+static inline BOOL SkipRows_F(int dy)
+{
+ while(dy > 0) {
+  int h = left_section_height < right_section_height ? left_section_height : right_section_height;
+  int s = dy < h ? dy : h;
+  if(s > 1) {
+   int k = s - 1;
+   left_x += k * delta_left_x; left_section_height -= k;
+   right_x += k * delta_right_x; right_section_height -= k;
+   dy -= k;
+  }
+  if(NextRow_F()) return TRUE;
+  dy--;
+ }
+ return FALSE;
+}
 static inline BOOL SetupSections_F(short x1, short y1, short x2, short y2, short x3, short y3)
 {
  soft_vertex * v1, * v2, * v3;
@@ -983,6 +1041,23 @@ static inline BOOL NextRow_G(void)
  return FALSE;
 }
 
+
+static inline BOOL SkipRows_G(int dy)
+{
+ while(dy > 0) {
+  int h = left_section_height < right_section_height ? left_section_height : right_section_height;
+  int s = dy < h ? dy : h;
+  if(s > 1) {
+   int k = s - 1;
+   left_x += k * delta_left_x; left_R += k * delta_left_R; left_G += k * delta_left_G; left_B += k * delta_left_B; left_section_height -= k;
+   right_x += k * delta_right_x; right_section_height -= k;
+   dy -= k;
+  }
+  if(NextRow_G()) return TRUE;
+  dy--;
+ }
+ return FALSE;
+}
 static inline BOOL SetupSections_G(short x1,short y1,short x2,short y2,short x3,short y3,int32_t rgb1, int32_t rgb2, int32_t rgb3)
 {
  soft_vertex * v1, * v2, * v3;
@@ -1082,10 +1157,7 @@ static inline int LeftSection_FT(void)
  delta_left_x = (v2->x - v1->x) / height;
  left_x = v1->x;
  
- delta_left_u = ((v2->u - v1->u)) / height;
- left_u = v1->u;
- delta_left_v = ((v2->v - v1->v)) / height;
- left_v = v1->v;
+ left_u = v1->u; left_v = v1->v; sr_span_div2(v2->u - v1->u, v2->v - v1->v, height, &delta_left_u, &delta_left_v);
 
  left_section_height = height;
  return height;  
@@ -1117,6 +1189,23 @@ static inline BOOL NextRow_FT(void)
  return FALSE;
 }
 
+
+static inline BOOL SkipRows_FT(int dy)
+{
+ while(dy > 0) {
+  int h = left_section_height < right_section_height ? left_section_height : right_section_height;
+  int s = dy < h ? dy : h;
+  if(s > 1) {
+   int k = s - 1;
+   left_x += k * delta_left_x; left_u += k * delta_left_u; left_v += k * delta_left_v; left_section_height -= k;
+   right_x += k * delta_right_x; right_section_height -= k;
+   dy -= k;
+  }
+  if(NextRow_FT()) return TRUE;
+  dy--;
+ }
+ return FALSE;
+}
 static inline BOOL SetupSections_FT(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3)
 {
  soft_vertex * v1, * v2, * v3;
@@ -1187,7 +1276,7 @@ static inline BOOL SetupSections_FT(short x1, short y1, short x2, short y2, shor
  return TRUE;
 }
 
-static inline int RightSection_GT(void)
+static __attribute__((noinline)) int RightSection_GT(void)
 {
  soft_vertex * v1 = right_array[ right_section ];
  soft_vertex * v2 = right_array[ right_section-1 ];
@@ -1201,7 +1290,7 @@ static inline int RightSection_GT(void)
  return height;
 }
 
-static inline int LeftSection_GT(void)
+static __attribute__((noinline)) int LeftSection_GT(void)
 {
  soft_vertex * v1 = left_array[ left_section ];
  soft_vertex * v2 = left_array[ left_section-1 ];
@@ -1211,23 +1300,14 @@ static inline int LeftSection_GT(void)
  delta_left_x = (v2->x - v1->x) / height;
  left_x = v1->x;
 
- delta_left_u = ((v2->u - v1->u)) / height;
- left_u = v1->u;
- delta_left_v = ((v2->v - v1->v)) / height;
- left_v = v1->v;
-
- delta_left_R = ((v2->R - v1->R)) / height;
- left_R = v1->R;
- delta_left_G = ((v2->G - v1->G)) / height;
- left_G = v1->G;
- delta_left_B = ((v2->B - v1->B)) / height;
- left_B = v1->B;
+ left_u=v1->u; left_v=v1->v; left_R=v1->R; left_G=v1->G; left_B=v1->B;
+ sr_span_div5(v2->u-v1->u, v2->v-v1->v, v2->R-v1->R, v2->G-v1->G, v2->B-v1->B, height, &delta_left_u, &delta_left_v, &delta_left_R, &delta_left_G, &delta_left_B);
 
  left_section_height = height;
  return height;  
 }
 
-static inline BOOL NextRow_GT(void)
+SR_AI BOOL NextRow_GT(void)
 {
  if(--left_section_height<=0) 
   {
@@ -1256,6 +1336,23 @@ static inline BOOL NextRow_GT(void)
  return FALSE;
 }
 
+
+static inline BOOL SkipRows_GT(int dy)
+{
+ while(dy > 0) {
+  int h = left_section_height < right_section_height ? left_section_height : right_section_height;
+  int s = dy < h ? dy : h;
+  if(s > 1) {
+   int k = s - 1;
+   left_x += k * delta_left_x; left_u += k * delta_left_u; left_v += k * delta_left_v; left_R += k * delta_left_R; left_G += k * delta_left_G; left_B += k * delta_left_B; left_section_height -= k;
+   right_x += k * delta_right_x; right_section_height -= k;
+   dy -= k;
+  }
+  if(NextRow_GT()) return TRUE;
+  dy--;
+ }
+ return FALSE;
+}
 static inline BOOL SetupSections_GT(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, int32_t rgb1, int32_t rgb2, int32_t rgb3)
 {
  soft_vertex * v1, * v2, * v3;
@@ -1406,6 +1503,23 @@ static inline BOOL NextRow_F4(void)
  return FALSE;
 }
 
+
+static inline BOOL SkipRows_F4(int dy)
+{
+ while(dy > 0) {
+  int h = left_section_height < right_section_height ? left_section_height : right_section_height;
+  int s = dy < h ? dy : h;
+  if(s > 1) {
+   int k = s - 1;
+   left_x += k * delta_left_x; left_section_height -= k;
+   right_x += k * delta_right_x; right_section_height -= k;
+   dy -= k;
+  }
+  if(NextRow_F4()) return TRUE;
+  dy--;
+ }
+ return FALSE;
+}
 static inline BOOL SetupSections_F4(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4)
 {
  soft_vertex * v1, * v2, * v3, * v4;
@@ -1560,8 +1674,7 @@ static inline int RightSection_FT4(void)
    return 0;
   }
  delta_right_x = (v2->x - v1->x) / height;
- delta_right_u = (v2->u - v1->u) / height;
- delta_right_v = (v2->v - v1->v) / height;
+ sr_span_div2(v2->u - v1->u, v2->v - v1->v, height, &delta_right_u, &delta_right_v);
 
  return height;
 }
@@ -1581,8 +1694,7 @@ static inline int LeftSection_FT4(void)
    return 0;
   }
  delta_left_x = (v2->x - v1->x) / height;
- delta_left_u = (v2->u - v1->u) / height;
- delta_left_v = (v2->v - v1->v) / height;
+ sr_span_div2(v2->u - v1->u, v2->v - v1->v, height, &delta_left_u, &delta_left_v);
 
  return height;  
 }
@@ -1621,6 +1733,23 @@ static inline BOOL NextRow_FT4(void)
  return FALSE;
 }
 
+
+static inline BOOL SkipRows_FT4(int dy)
+{
+ while(dy > 0) {
+  int h = left_section_height < right_section_height ? left_section_height : right_section_height;
+  int s = dy < h ? dy : h;
+  if(s > 1) {
+   int k = s - 1;
+   left_x += k * delta_left_x; left_u += k * delta_left_u; left_v += k * delta_left_v; left_section_height -= k;
+   right_x += k * delta_right_x; right_u += k * delta_right_u; right_v += k * delta_right_v; right_section_height -= k;
+   dy -= k;
+  }
+  if(NextRow_FT4()) return TRUE;
+  dy--;
+ }
+ return FALSE;
+}
 static inline BOOL SetupSections_FT4(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4)
 {
  soft_vertex * v1, * v2, * v3, * v4;
@@ -1767,7 +1896,7 @@ static inline BOOL SetupSections_FT4(short x1, short y1, short x2, short y2, sho
  return TRUE;
 }
 
-static inline int RightSection_GT4(void)
+static __attribute__((noinline)) int RightSection_GT4(void)
 {
  soft_vertex * v1 = right_array[ right_section ];
  soft_vertex * v2 = right_array[ right_section-1 ];
@@ -1786,16 +1915,12 @@ static inline int RightSection_GT4(void)
    return 0;
   }
  delta_right_x = (v2->x - v1->x) / height;
- delta_right_u = (v2->u - v1->u) / height;
- delta_right_v = (v2->v - v1->v) / height;
- delta_right_R = (v2->R - v1->R) / height;
- delta_right_G = (v2->G - v1->G) / height;
- delta_right_B = (v2->B - v1->B) / height;
+ sr_span_div5(v2->u-v1->u, v2->v-v1->v, v2->R-v1->R, v2->G-v1->G, v2->B-v1->B, height, &delta_right_u, &delta_right_v, &delta_right_R, &delta_right_G, &delta_right_B);
 
  return height;
 }
 
-static inline int LeftSection_GT4(void)
+static __attribute__((noinline)) int LeftSection_GT4(void)
 {
  soft_vertex * v1 = left_array[ left_section ];
  soft_vertex * v2 = left_array[ left_section-1 ];
@@ -1814,16 +1939,12 @@ static inline int LeftSection_GT4(void)
    return 0;
   }
  delta_left_x = (v2->x - v1->x) / height;
- delta_left_u = (v2->u - v1->u) / height;
- delta_left_v = (v2->v - v1->v) / height;
- delta_left_R = (v2->R - v1->R) / height;
- delta_left_G = (v2->G - v1->G) / height;
- delta_left_B = (v2->B - v1->B) / height;
+ sr_span_div5(v2->u-v1->u, v2->v-v1->v, v2->R-v1->R, v2->G-v1->G, v2->B-v1->B, height, &delta_left_u, &delta_left_v, &delta_left_R, &delta_left_G, &delta_left_B);
 
  return height;  
 }
 
-static inline BOOL NextRow_GT4(void)
+SR_AI BOOL NextRow_GT4(void)
 {
  if(--left_section_height<=0) 
   {
@@ -1863,6 +1984,23 @@ static inline BOOL NextRow_GT4(void)
  return FALSE;
 }
 
+
+static inline BOOL SkipRows_GT4(int dy)
+{
+ while(dy > 0) {
+  int h = left_section_height < right_section_height ? left_section_height : right_section_height;
+  int s = dy < h ? dy : h;
+  if(s > 1) {
+   int k = s - 1;
+   left_x += k * delta_left_x; left_u += k * delta_left_u; left_v += k * delta_left_v; left_R += k * delta_left_R; left_G += k * delta_left_G; left_B += k * delta_left_B; left_section_height -= k;
+   right_x += k * delta_right_x; right_u += k * delta_right_u; right_v += k * delta_right_v; right_R += k * delta_right_R; right_G += k * delta_right_G; right_B += k * delta_right_B; right_section_height -= k;
+   dy -= k;
+  }
+  if(NextRow_GT4()) return TRUE;
+  dy--;
+ }
+ return FALSE;
+}
 static inline BOOL SetupSections_GT4(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,int32_t rgb1,int32_t rgb2,int32_t rgb3,int32_t rgb4)
 {
  soft_vertex * v1, * v2, * v3, * v4;
@@ -2040,8 +2178,8 @@ static inline void drawPoly3Fi(short x1,short y1,short x2,short y2,short x3,shor
  color = ((rgb & 0x00f80000)>>9) | ((rgb & 0x0000f800)>>6) | ((rgb & 0x000000f8)>>3);
  lcolor=lSetMask|(((uint32_t)(color))<<16)|color;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_F()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_F(drawY-ymin)) return; ymin=drawY; }
 
 
  for (i=ymin;i<=ymax;i++)
@@ -2076,8 +2214,8 @@ static void drawPoly4F(int32_t rgb)
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_F4()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_F4(drawY-ymin)) return; ymin=drawY; }
 
  color = ((rgb & 0x00f80000)>>9) | ((rgb & 0x0000f800)>>6) | ((rgb & 0x000000f8)>>3);
  lcolor= lSetMask|(((uint32_t)(color))<<16)|color;
@@ -2115,8 +2253,8 @@ static inline void drawPoly3Gi(short x1,short y1,short x2,short y2,short x3,shor
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_G()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_G(drawY-ymin)) return; ymin=drawY; }
 
  difR=delta_right_R;
  difG=delta_right_G;
@@ -2167,14 +2305,18 @@ static inline void drawPoly3Gi(short x1,short y1,short x2,short y2,short x3,shor
      if(xmin<drawX)
       {j=drawX-xmin;xmin=drawX;cR1+=j*difR;cG1+=j*difG;cB1+=j*difB;}
 
-     for(j=xmin;j<=xmax;j++) 
+     if(xmin<=xmax && (xmin&1)) { j=xmin;
+      GetShadeTransCol(&psxDst[(i<<dshift)+j],((cR1 >> 9)&0x7c00)|((cG1 >> 14)&0x03e0)|((cB1 >> 19)&0x001f));
+      xmin++; cR1+=difR; cG1+=difG; cB1+=difB; }
+     for(j=xmin;j<xmax;j+=2)
       {
-       GetShadeTransCol(&psxDst[(i<<dshift)+j],((cR1 >> 9)&0x7c00)|((cG1 >> 14)&0x03e0)|((cB1 >> 19)&0x001f));
-
-       cR1+=difR;
-       cG1+=difG;
-       cB1+=difB;
+       uint32_t col32 = (((cR1 >> 9)&0x7c00)|((cG1 >> 14)&0x03e0)|((cB1 >> 19)&0x001f)) |
+                        ((uint32_t)((((cR1+difR) >> 9)&0x7c00)|(((cG1+difG) >> 14)&0x03e0)|(((cB1+difB) >> 19)&0x001f))<<16);
+       GetShadeTransCol32((uint32_t *)&psxDst[(i<<dshift)+j], col32);
+       cR1+=difR2; cG1+=difG2; cB1+=difB2;
       }
+     if(j==xmax)
+      GetShadeTransCol(&psxDst[(i<<dshift)+j],((cR1 >> 9)&0x7c00)|((cG1 >> 14)&0x03e0)|((cB1 >> 19)&0x001f));
     }
    if(NextRow_G()) return;
   }
@@ -2200,8 +2342,8 @@ static void drawPoly3TEx4(short x1, short y1, short x2, short y2, short x3, shor
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_FT()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_FT(drawY-ymin)) return; ymin=drawY; }
 
  clutP=(clY<<10)+clX;
 
@@ -2225,15 +2367,18 @@ static void drawPoly3TEx4(short x1, short y1, short x2, short y2, short x3, shor
      if(xmin<drawX)
       {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
 
+     if(xmin<xmax && (xmin&1)) { j=xmin; {
+       XAdjust=(posX>>16);
+       tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+
+                    (XAdjust>>1));
+       tC1=(tC1>>((XAdjust&1)<<2))&0xf;
+       if(g_modtab) { uint32_t m1=sr_modv[tC1]; if(m1) PUTLE16(&psxDst[(i<<dshift)+j],m1); } else GetTextureTransColG(&psxDst[(i<<dshift)+j],sr_clutv[(tC1)]);
+      } xmin++; posX+=difX; posY+=difY; }
      for(j=xmin;j<xmax;j+=2)
       {
-       XAdjust=(posX>>16);
-       tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(XAdjust>>1));
-       tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       XAdjust=((posX+difX)>>16);
-       tC2 = TEXB((((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+
-                    (XAdjust>>1));
-       tC2=(tC2>>((XAdjust&1)<<2))&0xf;
+       { int32_t xa1=(posX>>16), xa2=((posX+difX)>>16);
+         sr_texb2(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(xa1>>1), (((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+(xa2>>1), &tC1, &tC2);
+         tC1=(tC1>>((xa1&1)<<2))&0xf; tC2=(tC2>>((xa2&1)<<2))&0xf; }
 
        if(g_modtab) { uint32_t m1=sr_modv[tC1], m2=sr_modv[tC2]; unsigned short *pd=&psxDst[(i<<dshift)+j];
         if((m1&m2)&0x10000) PUTLE32(pd, (m1&0xffff)|(m2<<16)); else { if(m1) PUTLE16(pd,m1); else if(m2) PUTLE16(pd+1,m2); } }
@@ -2279,8 +2424,8 @@ static void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, shor
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_FT4()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_FT4(drawY-ymin)) return; ymin=drawY; }
 
  clutP=(clY<<10)+clX;
 
@@ -2299,8 +2444,7 @@ static void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, shor
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     sr_span_div2(right_u-posX, right_v-posY, num, &difX, &difY);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -2308,15 +2452,18 @@ static void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, shor
       {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
      xmax--;if(drawW<xmax) xmax=drawW;
 
+     if(xmin<xmax && (xmin&1)) { j=xmin; {
+       XAdjust=(posX>>16);
+       tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+
+                    (XAdjust>>1));
+       tC1=(tC1>>((XAdjust&1)<<2))&0xf;
+       if(g_modtab) { uint32_t m1=sr_modv[tC1]; if(m1) PUTLE16(&psxDst[(i<<dshift)+j],m1); } else GetTextureTransColG(&psxDst[(i<<dshift)+j],sr_clutv[(tC1)]);
+      } xmin++; posX+=difX; posY+=difY; }
      for(j=xmin;j<xmax;j+=2)
       {
-       XAdjust=(posX>>16);
-       tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(XAdjust>>1));
-       tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       XAdjust=((posX+difX)>>16);
-       tC2 = TEXB((((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+
-                     (XAdjust>>1));
-       tC2=(tC2>>((XAdjust&1)<<2))&0xf;
+       { int32_t xa1=(posX>>16), xa2=((posX+difX)>>16);
+         sr_texb2(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(xa1>>1), (((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+(xa2>>1), &tC1, &tC2);
+         tC1=(tC1>>((xa1&1)<<2))&0xf; tC2=(tC2>>((xa2&1)<<2))&0xf; }
 
        if(g_modtab) { uint32_t m1=sr_modv[tC1], m2=sr_modv[tC2]; unsigned short *pd=&psxDst[(i<<dshift)+j];
         if((m1&m2)&0x10000) PUTLE32(pd, (m1&0xffff)|(m2<<16)); else { if(m1) PUTLE16(pd,m1); else if(m2) PUTLE16(pd+1,m2); } }
@@ -2357,8 +2504,8 @@ static void drawPoly3TEx8(short x1, short y1, short x2, short y2, short x3, shor
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_FT()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_FT(drawY-ymin)) return; ymin=drawY; }
 
  clutP=(clY<<10)+clX;
 
@@ -2382,14 +2529,16 @@ static void drawPoly3TEx8(short x1, short y1, short x2, short y2, short x3, shor
      if(xmin<drawX)
       {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
 
+     if(xmin<xmax && (xmin&1)) { j=xmin; {
+       tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
+       GetTextureTransColG(&psxDst[(i<<dshift)+j],sr_clut8[(tC1)]);
+      } xmin++; posX+=difX; posY+=difY; }
      for(j=xmin;j<xmax;j+=2)
       {
-       tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
-       tC2 = TEXB((((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+
-                    ((posX+difX)>>16));
+       sr_texb2(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16), (((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+((posX+difX)>>16), &tC1, &tC2);
        GetTextureTransColG32((uint32_t *)&psxDst[(i<<dshift)+j],
-           sr_clutv[(tC1)]|
-           ((int32_t)sr_clutv[(tC2)])<<16);
+           sr_clut8[(tC1)]|
+           ((int32_t)sr_clut8[(tC2)])<<16);
        posX+=difX2;
        posY+=difY2;
       }
@@ -2397,7 +2546,7 @@ static void drawPoly3TEx8(short x1, short y1, short x2, short y2, short x3, shor
      if(j==xmax)
       {
        tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
-       GetTextureTransColG(&psxDst[(i<<dshift)+j],sr_clutv[(tC1)]);
+       GetTextureTransColG(&psxDst[(i<<dshift)+j],sr_clut8[(tC1)]);
       }
 
     }
@@ -2427,8 +2576,8 @@ static void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, shor
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_FT4()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_FT4(drawY-ymin)) return; ymin=drawY; }
 
  clutP=(clY<<10)+clX;
 
@@ -2447,8 +2596,7 @@ static void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, shor
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     sr_span_div2(right_u-posX, right_v-posY, num, &difX, &difY);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -2456,21 +2604,23 @@ static void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, shor
       {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
      xmax--;if(drawW<xmax) xmax=drawW;
 
+     if(xmin<xmax && (xmin&1)) { j=xmin; {
+       tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
+       GetTextureTransColG(&psxDst[(i<<dshift)+j],sr_clut8[(tC1)]);
+      } xmin++; posX+=difX; posY+=difY; }
      for(j=xmin;j<xmax;j+=2)
       {
-       tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
-       tC2 = TEXB((((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+
-                     ((posX+difX)>>16));
+       sr_texb2(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16), (((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+((posX+difX)>>16), &tC1, &tC2);
        GetTextureTransColG32((uint32_t *)&psxDst[(i<<dshift)+j],
-            sr_clutv[(tC1)]|
-            ((int32_t)sr_clutv[(tC2)])<<16);
+            sr_clut8[(tC1)]|
+            ((int32_t)sr_clut8[(tC2)])<<16);
        posX+=difX2;
        posY+=difY2;
       }
      if(j==xmax)
       {
        tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
-       GetTextureTransColG(&psxDst[(i<<dshift)+j],sr_clutv[(tC1)]);
+       GetTextureTransColG(&psxDst[(i<<dshift)+j],sr_clut8[(tC1)]);
       }
     }
    if(NextRow_FT4()) return;
@@ -2494,8 +2644,8 @@ static void drawPoly3TD(short x1, short y1, short x2, short y2, short x3, short 
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_FT()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_FT(drawY-ymin)) return; ymin=drawY; }
 
  difX=delta_right_u;difX2=difX<<1;
  difY=delta_right_v;difY2=difY<<1;
@@ -2553,8 +2703,8 @@ static void drawPoly4TD(short x1, short y1, short x2, short y2, short x3, short 
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_FT4()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_FT4(drawY-ymin)) return; ymin=drawY; }
 
 
  for (i=ymin;i<=ymax;i++)
@@ -2569,8 +2719,7 @@ static void drawPoly4TD(short x1, short y1, short x2, short y2, short x3, short 
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     sr_span_div2(right_u-posX, right_v-posY, num, &difX, &difY);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -2615,8 +2764,8 @@ static void drawPoly3TGEx4(short x1, short y1, short x2, short y2, short x3, sho
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_GT()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_GT(drawY-ymin)) return; ymin=drawY; }
 
  clutP=(clY<<10)+clX;
 
@@ -2634,7 +2783,7 @@ static void drawPoly3TGEx4(short x1, short y1, short x2, short y2, short x3, sho
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(!bCheckMask && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -2653,22 +2802,34 @@ static void drawPoly3TGEx4(short x1, short y1, short x2, short y2, short x3, sho
        if(xmin<drawX)
         {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;cR1+=j*difR;cG1+=j*difG;cB1+=j*difB;}
 
+       if(xmin<xmax && (xmin&1)) { j=xmin; {
+         XAdjust=(posX>>16);
+         tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(XAdjust>>1));
+         tC1=(tC1>>((XAdjust&1)<<2))&0xf;
+         if(__builtin_expect(!DrawSemiTrans, 1)) GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+              sr_clutv[(tC1)],
+              (cB1>>16),(cG1>>16),(cR1>>16)); else GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
+              sr_clutv[(tC1)],
+              (cB1>>16),(cG1>>16),(cR1>>16));
+        } xmin++; posX+=difX; posY+=difY; cR1+=difR; cG1+=difG; cB1+=difB; }
        for(j=xmin;j<xmax;j+=2) 
         {
-         XAdjust=(posX>>16);
-         tC1 = TEXB(((posY>>5)&0xFFFFF800)+YAdjust+(XAdjust>>1));
-         tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-         XAdjust=((posX+difX)>>16);
-         tC2 = TEXB((((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+
-                      (XAdjust>>1));
-         tC2=(tC2>>((XAdjust&1)<<2))&0xf;
+         { int32_t xa1=(posX>>16), xa2=((posX+difX)>>16);
+         sr_texb2(((posY>>5)&0xFFFFF800)+YAdjust+(xa1>>1), (((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+(xa2>>1), &tC1, &tC2);
+         tC1=(tC1>>((xa1&1)<<2))&0xf; tC2=(tC2>>((xa2&1)<<2))&0xf; }
 
-         GetTextureTransColGX32_S((uint32_t *)&psxDst[(i<<dshift)+j],
+         if(__builtin_expect(!DrawSemiTrans, 1)) sr_gtx32((uint32_t *)&psxDst[(i<<dshift)+j],
                sr_clutv[(tC1)]|
                ((int32_t)sr_clutv[(tC2)])<<16,
                (cB1>>16)|((cB1+difB)&0xff0000),
                (cG1>>16)|((cG1+difG)&0xff0000),
-               (cR1>>16)|((cR1+difR)&0xff0000));
+               (cR1>>16)|((cR1+difR)&0xff0000), lSetMask);
+       else sr_gtx32_semi((uint32_t *)&psxDst[(i<<dshift)+j],
+               sr_clutv[(tC1)]|
+               ((int32_t)sr_clutv[(tC2)])<<16,
+               (cB1>>16)|((cB1+difB)&0xff0000),
+               (cG1>>16)|((cG1+difG)&0xff0000),
+               (cR1>>16)|((cR1+difR)&0xff0000), GlobalTextABR, lSetMask);
          posX+=difX2;
          posY+=difY2;
          cR1+=difR2;
@@ -2680,7 +2841,9 @@ static void drawPoly3TGEx4(short x1, short y1, short x2, short y2, short x3, sho
          XAdjust=(posX>>16);
          tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(XAdjust>>1));
          tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-         GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+         if(__builtin_expect(!DrawSemiTrans, 1)) GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+              sr_clutv[(tC1)],
+              (cB1>>16),(cG1>>16),(cR1>>16)); else GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
               sr_clutv[(tC1)],
               (cB1>>16),(cG1>>16),(cR1>>16));
         }
@@ -2763,8 +2926,8 @@ static void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, sho
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_GT4()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_GT4(drawY-ymin)) return; ymin=drawY; }
 
  clutP=(clY<<10)+clX;
 
@@ -2773,7 +2936,7 @@ static void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, sho
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(!bCheckMask && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -2787,17 +2950,9 @@ static void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, sho
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
-       difX2=difX<<1;
-       difY2=difY<<1;
-
-       cR1=left_R;
-       cG1=left_G;
-       cB1=left_B;
-       difR=(right_R-cR1)/num;
-       difG=(right_G-cG1)/num;
-       difB=(right_B-cB1)/num;
+       cR1=left_R; cG1=left_G; cB1=left_B;
+     sr_span_div5(right_u-posX, right_v-posY, right_R-cR1, right_G-cG1, right_B-cB1, num, &difX, &difY, &difR, &difG, &difB);
+     difX2=difX<<1; difY2=difY<<1;
        difR2=difR<<1;
        difG2=difG<<1;
        difB2=difB<<1;
@@ -2806,22 +2961,36 @@ static void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, sho
         {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;cR1+=j*difR;cG1+=j*difG;cB1+=j*difB;}
        xmax--;if(drawW<xmax) xmax=drawW;
 
+       if(xmin<xmax && (xmin&1)) { j=xmin; {
+         XAdjust=(posX>>16);
+         tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+
+                      (XAdjust>>1));
+         tC1=(tC1>>((XAdjust&1)<<2))&0xf;
+
+         if(__builtin_expect(!DrawSemiTrans, 1)) GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+             sr_clutv[(tC1)],
+             (cB1>>16),(cG1>>16),(cR1>>16)); else GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
+             sr_clutv[(tC1)],
+             (cB1>>16),(cG1>>16),(cR1>>16));
+        } xmin++; posX+=difX; posY+=difY; cR1+=difR; cG1+=difG; cB1+=difB; }
        for(j=xmin;j<xmax;j+=2)
         {
-         XAdjust=(posX>>16);
-         tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(XAdjust>>1));
-         tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-         XAdjust=((posX+difX)>>16);
-         tC2 = TEXB((((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+
-                       (XAdjust>>1));
-         tC2=(tC2>>((XAdjust&1)<<2))&0xf;
+         { int32_t xa1=(posX>>16), xa2=((posX+difX)>>16);
+         sr_texb2(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(xa1>>1), (((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+(xa2>>1), &tC1, &tC2);
+         tC1=(tC1>>((xa1&1)<<2))&0xf; tC2=(tC2>>((xa2&1)<<2))&0xf; }
 
-         GetTextureTransColGX32_S((uint32_t *)&psxDst[(i<<dshift)+j],
+         if(__builtin_expect(!DrawSemiTrans, 1)) sr_gtx32((uint32_t *)&psxDst[(i<<dshift)+j],
               sr_clutv[(tC1)]|
               ((int32_t)sr_clutv[(tC2)])<<16,
               (cB1>>16)|((cB1+difB)&0xff0000),
               (cG1>>16)|((cG1+difG)&0xff0000),
-              (cR1>>16)|((cR1+difR)&0xff0000));
+              (cR1>>16)|((cR1+difR)&0xff0000), lSetMask);
+       else sr_gtx32_semi((uint32_t *)&psxDst[(i<<dshift)+j],
+              sr_clutv[(tC1)]|
+              ((int32_t)sr_clutv[(tC2)])<<16,
+              (cB1>>16)|((cB1+difB)&0xff0000),
+              (cG1>>16)|((cG1+difG)&0xff0000),
+              (cR1>>16)|((cR1+difR)&0xff0000), GlobalTextABR, lSetMask);
          posX+=difX2;
          posY+=difY2;
          cR1+=difR2;
@@ -2835,7 +3004,9 @@ static void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, sho
                       (XAdjust>>1));
          tC1=(tC1>>((XAdjust&1)<<2))&0xf;
 
-         GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+         if(__builtin_expect(!DrawSemiTrans, 1)) GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+             sr_clutv[(tC1)],
+             (cB1>>16),(cG1>>16),(cR1>>16)); else GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
              sr_clutv[(tC1)],
              (cB1>>16),(cG1>>16),(cR1>>16));
         }
@@ -2859,17 +3030,9 @@ static void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, sho
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
-     difX2=difX<<1;
-     difY2=difY<<1;
-
-     cR1=left_R;
-     cG1=left_G;
-     cB1=left_B;
-     difR=(right_R-cR1)/num;
-     difG=(right_G-cG1)/num;
-     difB=(right_B-cB1)/num;
+     cR1=left_R; cG1=left_G; cB1=left_B;
+     sr_span_div5(right_u-posX, right_v-posY, right_R-cR1, right_G-cG1, right_B-cB1, num, &difX, &difY, &difR, &difG, &difB);
+     difX2=difX<<1; difY2=difY<<1;
      difR2=difR<<1;
      difG2=difG<<1;
      difB2=difB<<1;
@@ -2923,8 +3086,8 @@ static void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, sho
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_GT()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_GT(drawY-ymin)) return; ymin=drawY; }
 
  clutP=(clY<<10)+clX;
 
@@ -2941,7 +3104,7 @@ static void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, sho
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(!bCheckMask && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -2960,17 +3123,29 @@ static void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, sho
        if(xmin<drawX)
         {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;cR1+=j*difR;cG1+=j*difG;cB1+=j*difB;}
 
+       if(xmin<xmax && (xmin&1)) { j=xmin; {
+         tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+((posX>>16)));
+         if(__builtin_expect(!DrawSemiTrans, 1)) GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+              sr_clut8[(tC1)],
+              (cB1>>16),(cG1>>16),(cR1>>16)); else GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
+              sr_clut8[(tC1)],
+              (cB1>>16),(cG1>>16),(cR1>>16));
+        } xmin++; posX+=difX; posY+=difY; cR1+=difR; cG1+=difG; cB1+=difB; }
        for(j=xmin;j<xmax;j+=2)
         {
-         tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+((posX>>16)));
-         tC2 = TEXB((((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+
-                      (((posX+difX)>>16)));
-         GetTextureTransColGX32_S((uint32_t *)&psxDst[(i<<dshift)+j],
-              sr_clutv[(tC1)]|
-              ((int32_t)sr_clutv[(tC2)])<<16,
+         sr_texb2(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+((posX>>16)), (((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+(((posX+difX)>>16)), &tC1, &tC2);
+         if(__builtin_expect(!DrawSemiTrans, 1)) sr_gtx32((uint32_t *)&psxDst[(i<<dshift)+j],
+              sr_clut8[(tC1)]|
+              ((int32_t)sr_clut8[(tC2)])<<16,
               (cB1>>16)|((cB1+difB)&0xff0000),
               (cG1>>16)|((cG1+difG)&0xff0000),
-              (cR1>>16)|((cR1+difR)&0xff0000));
+              (cR1>>16)|((cR1+difR)&0xff0000), lSetMask);
+       else sr_gtx32_semi((uint32_t *)&psxDst[(i<<dshift)+j],
+              sr_clut8[(tC1)]|
+              ((int32_t)sr_clut8[(tC2)])<<16,
+              (cB1>>16)|((cB1+difB)&0xff0000),
+              (cG1>>16)|((cG1+difG)&0xff0000),
+              (cR1>>16)|((cR1+difR)&0xff0000), GlobalTextABR, lSetMask);
          posX+=difX2;
          posY+=difY2;
          cR1+=difR2;
@@ -2980,8 +3155,10 @@ static void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, sho
        if(j==xmax)
         {
          tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+((posX>>16)));
-         GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
-              sr_clutv[(tC1)],
+         if(__builtin_expect(!DrawSemiTrans, 1)) GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+              sr_clut8[(tC1)],
+              (cB1>>16),(cG1>>16),(cR1>>16)); else GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
+              sr_clut8[(tC1)],
               (cB1>>16),(cG1>>16),(cR1>>16));
         }
       }
@@ -3017,11 +3194,11 @@ static void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, sho
        tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+((posX>>16)));
        if(iDither)
         GetTextureTransColGX_Dither(&psxDst[(i<<dshift)+j], 
-            sr_clutv[(tC1)],
+            sr_clut8[(tC1)],
             (cB1>>16),(cG1>>16),(cR1>>16));
        else
         GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
-            sr_clutv[(tC1)],
+            sr_clut8[(tC1)],
             (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
        posY+=difY;
@@ -3061,8 +3238,8 @@ static void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, sho
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_GT4()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_GT4(drawY-ymin)) return; ymin=drawY; }
 
  clutP=(clY<<10)+clX;
 
@@ -3070,7 +3247,7 @@ static void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, sho
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(!bCheckMask && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -3084,17 +3261,9 @@ static void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, sho
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
-       difX2=difX<<1;
-       difY2=difY<<1;
-
-       cR1=left_R;
-       cG1=left_G;
-       cB1=left_B;
-       difR=(right_R-cR1)/num;
-       difG=(right_G-cG1)/num;
-       difB=(right_B-cB1)/num;
+       cR1=left_R; cG1=left_G; cB1=left_B;
+     sr_span_div5(right_u-posX, right_v-posY, right_R-cR1, right_G-cG1, right_B-cB1, num, &difX, &difY, &difR, &difG, &difB);
+     difX2=difX<<1; difY2=difY<<1;
        difR2=difR<<1;
        difG2=difG<<1;
        difB2=difB<<1;
@@ -3103,18 +3272,30 @@ static void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, sho
         {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;cR1+=j*difR;cG1+=j*difG;cB1+=j*difB;}
        xmax--;if(drawW<xmax) xmax=drawW;
 
+       if(xmin<xmax && (xmin&1)) { j=xmin; {
+         tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
+         if(__builtin_expect(!DrawSemiTrans, 1)) GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+              sr_clut8[(tC1)],
+             (cB1>>16),(cG1>>16),(cR1>>16)); else GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
+              sr_clut8[(tC1)],
+             (cB1>>16),(cG1>>16),(cR1>>16));
+        } xmin++; posX+=difX; posY+=difY; cR1+=difR; cG1+=difG; cB1+=difB; }
        for(j=xmin;j<xmax;j+=2)
         {
-         tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
-         tC2 = TEXB((((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+
-                     ((posX+difX)>>16));
+         sr_texb2(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16), (((posY+difY)>>5)&(int32_t)0xFFFFF800)+YAdjust+((posX+difX)>>16), &tC1, &tC2);
 
-         GetTextureTransColGX32_S((uint32_t *)&psxDst[(i<<dshift)+j],
-              sr_clutv[(tC1)]|
-              ((int32_t)sr_clutv[(tC2)])<<16,
+         if(__builtin_expect(!DrawSemiTrans, 1)) sr_gtx32((uint32_t *)&psxDst[(i<<dshift)+j],
+              sr_clut8[(tC1)]|
+              ((int32_t)sr_clut8[(tC2)])<<16,
               (cB1>>16)|((cB1+difB)&0xff0000),
               (cG1>>16)|((cG1+difG)&0xff0000),
-              (cR1>>16)|((cR1+difR)&0xff0000));
+              (cR1>>16)|((cR1+difR)&0xff0000), lSetMask);
+       else sr_gtx32_semi((uint32_t *)&psxDst[(i<<dshift)+j],
+              sr_clut8[(tC1)]|
+              ((int32_t)sr_clut8[(tC2)])<<16,
+              (cB1>>16)|((cB1+difB)&0xff0000),
+              (cG1>>16)|((cG1+difG)&0xff0000),
+              (cR1>>16)|((cR1+difR)&0xff0000), GlobalTextABR, lSetMask);
          posX+=difX2;
          posY+=difY2;
          cR1+=difR2;
@@ -3124,8 +3305,10 @@ static void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, sho
        if(j==xmax)
         {
          tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
-         GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
-              sr_clutv[(tC1)],
+         if(__builtin_expect(!DrawSemiTrans, 1)) GetTextureTransColGX_S(&psxDst[(i<<dshift)+j], 
+              sr_clut8[(tC1)],
+             (cB1>>16),(cG1>>16),(cR1>>16)); else GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
+              sr_clut8[(tC1)],
              (cB1>>16),(cG1>>16),(cR1>>16));
         }
       }
@@ -3148,17 +3331,9 @@ static void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, sho
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
-     difX2=difX<<1;
-     difY2=difY<<1;
-
-     cR1=left_R;
-     cG1=left_G;
-     cB1=left_B;
-     difR=(right_R-cR1)/num;
-     difG=(right_G-cG1)/num;
-     difB=(right_B-cB1)/num;
+     cR1=left_R; cG1=left_G; cB1=left_B;
+     sr_span_div5(right_u-posX, right_v-posY, right_R-cR1, right_G-cG1, right_B-cB1, num, &difX, &difY, &difR, &difG, &difB);
+     difX2=difX<<1; difY2=difY<<1;
      difR2=difR<<1;
      difG2=difG<<1;
      difB2=difB<<1;
@@ -3172,11 +3347,11 @@ static void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, sho
        tC1 = TEXB(((posY>>5)&(int32_t)0xFFFFF800)+YAdjust+(posX>>16));
        if(iDither)
         GetTextureTransColGX_Dither(&psxDst[(i<<dshift)+j], 
-            sr_clutv[(tC1)],
+            sr_clut8[(tC1)],
            (cB1>>16),(cG1>>16),(cR1>>16));
        else
         GetTextureTransColGX(&psxDst[(i<<dshift)+j], 
-            sr_clutv[(tC1)],
+            sr_clut8[(tC1)],
            (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
        posY+=difY;
@@ -3208,8 +3383,8 @@ static void drawPoly3TGD(short x1, short y1, short x2, short y2, short x3, short
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_GT()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_GT(drawY-ymin)) return; ymin=drawY; }
 
  difR=delta_right_R;
  difG=delta_right_G;
@@ -3243,12 +3418,12 @@ static void drawPoly3TGD(short x1, short y1, short x2, short y2, short x3, short
 
        for(j=xmin;j<xmax;j+=2)
         {
-         GetTextureTransColGX32_S((uint32_t *)&psxDst[(i<<dshift)+j],
+         sr_gtx32((uint32_t *)&psxDst[(i<<dshift)+j],
               (((int32_t)TEXW(((((posY+difY)>>16)+GlobalTextAddrY)<<10)+((posX+difX)>>16)+GlobalTextAddrX))<<16)|
               TEXW((((posY>>16)+GlobalTextAddrY)<<10)+((posX)>>16)+GlobalTextAddrX),
               (cB1>>16)|((cB1+difB)&0xff0000),
               (cG1>>16)|((cG1+difG)&0xff0000),
-              (cR1>>16)|((cR1+difR)&0xff0000));
+              (cR1>>16)|((cR1+difR)&0xff0000), lSetMask);
          posX+=difX2;
          posY+=difY2;
          cR1+=difR2;
@@ -3331,8 +3506,8 @@ static void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short
 
  ymax=Ymax;
 
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_GT4()) return;
+ ymin=Ymin;
+ if(ymin<drawY) { if(SkipRows_GT4(drawY-ymin)) return; ymin=drawY; }
 
 #ifdef FASTSOLID
 
@@ -3350,17 +3525,9 @@ static void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
-       difX2=difX<<1;
-       difY2=difY<<1;
-
-       cR1=left_R;
-       cG1=left_G;
-       cB1=left_B;
-       difR=(right_R-cR1)/num;
-       difG=(right_G-cG1)/num;
-       difB=(right_B-cB1)/num;
+       cR1=left_R; cG1=left_G; cB1=left_B;
+     sr_span_div5(right_u-posX, right_v-posY, right_R-cR1, right_G-cG1, right_B-cB1, num, &difX, &difY, &difR, &difG, &difB);
+     difX2=difX<<1; difY2=difY<<1;
        difR2=difR<<1;
        difG2=difG<<1;
        difB2=difB<<1;
@@ -3371,12 +3538,12 @@ static void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short
 
        for(j=xmin;j<xmax;j+=2)
         {
-         GetTextureTransColGX32_S((uint32_t *)&psxDst[(i<<dshift)+j],
+         sr_gtx32((uint32_t *)&psxDst[(i<<dshift)+j],
               (((int32_t)TEXW(((((posY+difY)>>16)+GlobalTextAddrY)<<10)+((posX+difX)>>16)+GlobalTextAddrX))<<16)|
               TEXW((((posY>>16)+GlobalTextAddrY)<<10)+((posX)>>16)+GlobalTextAddrX),
               (cB1>>16)|((cB1+difB)&0xff0000),
               (cG1>>16)|((cG1+difG)&0xff0000),
-              (cR1>>16)|((cR1+difR)&0xff0000));
+              (cR1>>16)|((cR1+difR)&0xff0000), lSetMask);
          posX+=difX2;
          posY+=difY2;
          cR1+=difR2;
@@ -3407,17 +3574,9 @@ static void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
-     difX2=difX<<1;
-     difY2=difY<<1;
-
-     cR1=left_R;
-     cG1=left_G;
-     cB1=left_B;
-     difR=(right_R-cR1)/num;
-     difG=(right_G-cG1)/num;
-     difB=(right_B-cB1)/num;
+     cR1=left_R; cG1=left_G; cB1=left_B;
+     sr_span_div5(right_u-posX, right_v-posY, right_R-cR1, right_G-cG1, right_B-cB1, num, &difX, &difY, &difR, &difG, &difB);
+     difX2=difX<<1; difY2=difY<<1;
      difR2=difR<<1;
      difG2=difG<<1;
      difB2=difB<<1;
@@ -3447,6 +3606,7 @@ static void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short
   }
 }
 
+#ifdef SPU_ENABLE_SPRITES
 static void DrawSoftwareSprite(short w,short h,int32_t tx,int32_t ty)
 {
  int32_t sprtY,sprtX,sprtW,sprtH;
@@ -3670,3 +3830,4 @@ static void DrawSoftwareSprite(short w,short h,int32_t tx,int32_t ty)
     return;
    }                
 }
+#endif

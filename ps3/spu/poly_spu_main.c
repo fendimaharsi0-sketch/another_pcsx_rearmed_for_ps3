@@ -7,7 +7,6 @@
 extern void spu_thread_exit(int);
 
 static spu_ctl_t ctl __attribute__((aligned(128)));
-static unsigned char buf[2][4096] __attribute__((aligned(128)));
 
 static void wait_tag(unsigned t) { mfc_write_tag_mask(1u << t); mfc_read_tag_status_all(); }
 void spu_dma_get(void *ls, u64w ea, unsigned size) { mfc_get(ls, ea, size, 4, 0, 0); wait_tag(4); }
@@ -15,18 +14,23 @@ void spu_dma_put(void *ls, u64w ea, unsigned size) { mfc_put(ls, ea, size, 4, 0,
 #define SR_TICK() spu_readch(SPU_RdDec)
 static u32w sr_dbgv[4] __attribute__((aligned(16)));
 static u64w sr_dbg_ea;
-#define SR_DBG(band, idx, kind) do { sr_dbgv[0] = (band); sr_dbgv[1] = (idx); sr_dbgv[2] = (kind); sr_dbgv[3]++; mfc_putf(sr_dbgv, sr_dbg_ea, 16, 6, 0, 0); } while (0)
+#ifdef SPU_DBG_DMA
+ #define SR_DBG(band, idx, kind) do { sr_dbgv[0] = (band); sr_dbgv[1] = (idx); sr_dbgv[2] = (kind); sr_dbgv[3]++; mfc_putf(sr_dbgv, sr_dbg_ea, 16, 6, 0, 0); } while (0)
+#else
+ #define SR_DBG(band, idx, kind) ((void)0)
+#endif
 #include "poly_render.h"
 
 static void job_test(void)
 {
     /* sum the source buffer in 16K chunks, then fill our slice of the destination */
+    unsigned char *b0 = sr_band, *b1 = sr_band + 4096;
     u64w src = ctl.ea_a; u32w n = ctl.n_a, i, sum = 0, x = 0;
     unsigned dec0 = spu_readch(SPU_RdDec);
     for (i = 0; i < n; i += 4096) {
         u32w len = n - i < 4096 ? n - i : 4096, k, base = i / 4;
-        mfc_get(buf[0], src + i, len, 2, 0, 0); wait_tag(2);
-        const u32w *p = (const u32w *)buf[0];
+        mfc_get(b0, src + i, len, 2, 0, 0); wait_tag(2);
+        const u32w *p = (const u32w *)b0;
         for (k = 0; k < len / 4; k++) { sum += p[k]; x ^= p[k] + base + k; }
     }
     ctl.res[0] = sum; ctl.res[1] = x;
@@ -34,10 +38,10 @@ static void job_test(void)
     {
         u64w dst = ctl.ea_b; u32w m = ctl.n_b, o, k;
         vec_uint4 pat = spu_splats(0xA5000000u | ctl.worker);
-        for (k = 0; k < 4096 / 16; k++) ((vec_uint4 *)buf[1])[k] = pat;
+        for (k = 0; k < 4096 / 16; k++) ((vec_uint4 *)b1)[k] = pat;
         for (o = 0; o < m; o += 4096) {
             u32w len = m - o < 4096 ? m - o : 4096;
-            mfc_put(buf[1], dst + o, len, 3, 0, 0); wait_tag(3);
+            mfc_put(b1, dst + o, len, 3, 0, 0); wait_tag(3);
         }
     }
     ctl.res[2] = dec0 - spu_readch(SPU_RdDec); /* ticks (decrementer counts down) */

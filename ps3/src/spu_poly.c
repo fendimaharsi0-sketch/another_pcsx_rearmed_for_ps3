@@ -206,13 +206,15 @@ static int selftest(void)
 /* ---- the primitive list ---- */
 
 #define SPR_LISTCAP 6144
-/* Start drawing a batch once this many primitives are recorded. 96 made a
-   single job big enough to blow a frame in heavy scenes (a 96-prim batch was
-   the worst job in every Nightmare Creatures II window, 40-51 ms), so the
-   early-submit threshold is halved: the same work in two jobs, and the frame
-   absorbs a 20 ms job where it stalled on a 40 ms one. */
+/* Start drawing a batch once this many primitives are recorded.
+   In 2x mode, 48-75 prims per job leaves 6 SPUs starved (~40-48% busy) and
+   forces ~20k waits per 10 s; raising the early threshold to 192 fills 6x 8-row
+   bands per job without exceeding 20 ms worst-case SPU run. */
 #ifndef SPR_EARLY
 #define SPR_EARLY 48
+#endif
+#ifndef SPR_EARLY_HI
+#define SPR_EARLY_HI 192
 #endif
 static spu_prim_t *plist[2];
 static int pcur, pn, pinflight;
@@ -234,12 +236,12 @@ int spr_hires_ready(void)
     return spr_ready() && spr_hivram && ((uintptr_t)spr_hivram & 15) == 0;
 }
 
-/* the core's VRAM hooks: the SPUs write VRAM, so it must be current before the
-   core reads it or overwrites it */
+/* the core's VRAM hooks: the SPUs write VRAM (or the 2x shadow buffer), so
+   native VRAM must be current before the core reads or copies from it */
 static void vram_hook(int x, int y, int w, int h)
 {
-    (void)x; (void)y; (void)w; (void)h;
     spr_sync();
+    gpulib_hr_sync_rect(x, y, w, h);
 }
 /* a write also invalidates the texture lines the SPUs hold: they reuse their cache
    only while the generation matches the one it was built at */
@@ -262,6 +264,7 @@ static int present_hook(int x, int y, int w, int h, int bgr24)
 /* the software renderer's own drain call (plugins/dfxvideo/soft.c): it is a weak
    no-op there so non-PS3 builds link, and the real implementation is here */
 void spr_cap_sync(void) { spr_vram_gen++; spr_sync(); }
+void spr_bump_vram_gen(void) { spr_vram_gen++; }
 
 int spr_ready(void) { return !dead && nspu > 0; }
 int spr_active(void) { return cap_on; }
@@ -438,7 +441,7 @@ void spr_cap_add(const spu_prim_t *p)
     else if (p->pk == 5) spr_stat[14]++;    /* translucent tiles: 1x only too */
     spr_busy = 1;
     /* start drawing early, so the SPUs work while the PPU keeps emulating */
-    if (pn >= SPR_EARLY && (!pinflight || poll())) submit();
+    if (pn >= (list_hi ? SPR_EARLY_HI : SPR_EARLY) && (!pinflight || poll())) submit();
 }
 
 /* draw what has been recorded so far without waiting for it */

@@ -53,16 +53,24 @@ static inline void hr_leave(void)
  psxDst=psxVuw; dshift=10;
 }
 
-// texture page / clut the next polygons will read. Recorded here and downsampled
-// once per SPU batch by gpulib_hr_flush (gpulib_if.c), not per polygon.
-static void hr_tex_sync(const unsigned char *baseAddr)
+// texture page / clut the next prims will read. Polygons batch via hr_texq_push
+// (gpulib_hr_flush); PPU sprites sync immediately so native VRAM is current.
+static void hr_tex_push(const unsigned char *baseAddr, int defer)
 {
  const uint32_t *g=(const uint32_t *)baseAddr;
  uint32_t clut=GETLE32(&g[2])>>16;
  int tw=(GlobalTextTP==0)?64:(GlobalTextTP==1)?128:256;
- hr_texq_push(GlobalTextAddrX,GlobalTextAddrY,tw,256);
- hr_texq_push((clut&0x3f)*16,(clut>>6)&0x1ff,256,1);
+ int cw=(GlobalTextTP==0)?16:256;
+ int cx=(clut&0x3f)*16, cy=(clut>>6)&0x1ff;
+ if(defer) {
+  hr_texq_push(GlobalTextAddrX,GlobalTextAddrY,tw,256);
+  if(GlobalTextTP<2) hr_texq_push(cx,cy,cw,1);
+ } else {
+  hr_sync(GlobalTextAddrX,GlobalTextAddrY,tw,256);
+  if(GlobalTextTP<2) hr_sync(cx,cy,cw,1);
+ }
 }
+static inline void hr_tex_sync(const unsigned char *baseAddr) { hr_tex_push(baseAddr, 1); }
 
 static void hr_poly_dirty(const short *s,int nv)
 {
@@ -86,11 +94,21 @@ static void hr_poly_dirty(const short *s,int nv)
 
 /* a sprite/tile drawn natively: copy its rect into the 2x buffer */
 #define SPR_UP(w,h) do { if(hiOn) hr_up_clip(lx0+PSXDisplay.DrawOffset.x, ly0+PSXDisplay.DrawOffset.y, (w), (h)); } while(0)
+#define SPR_DRAW(b,w,h,tx,ty) do { if(!spr_cap_sprt_2x((b),(w),(h),(tx),(ty))) { DrawSoftwareSprite((b),(w),(h),(tx),(ty)); SPR_UP((w),(h)); } } while(0)
 
-/* lines are not captured: they are drawn natively and then upscaled */
+/* lines are not captured: they are drawn natively and then upscaled; sync the
+   line's bounding rect first even when opaque, so hr_up_clip never pastes
+   stale native VRAM around a diagonal line over hiVuw (e.g. HUD needles) */
 static void DrawSoftwareLineShade(int32_t rgb0, int32_t rgb1)
 {
  short a=lx0,b=ly0,c=lx1,d=ly1;
+ if(hiOn)
+  {
+   int x0=a<c?a:c, y0=b<d?b:d, x1=a<c?c:a, y1=b<d?d:b;
+   if(x0<drawX) x0=drawX; if(y0<drawY) y0=drawY;
+   if(x1>drawW) x1=drawW; if(y1>drawH) y1=drawH;
+   if(x1>=x0 && y1>=y0) hr_sync(x0,y0,x1-x0+1,y1-y0+1);
+  }
  DrawSoftwareLineShade_n(rgb0,rgb1);
  if(hiOn)
   {
@@ -102,6 +120,13 @@ static void DrawSoftwareLineShade(int32_t rgb0, int32_t rgb1)
 static void DrawSoftwareLineFlat(int32_t rgb)
 {
  short a=lx0,b=ly0,c=lx1,d=ly1;
+ if(hiOn)
+  {
+   int x0=a<c?a:c, y0=b<d?b:d, x1=a<c?c:a, y1=b<d?d:b;
+   if(x0<drawX) x0=drawX; if(y0<drawY) y0=drawY;
+   if(x1>drawW) x1=drawW; if(y1>drawH) y1=drawH;
+   if(x1>=x0 && y1>=y0) hr_sync(x0,y0,x1-x0+1,y1-y0+1);
+  }
  DrawSoftwareLineFlat_n(rgb);
  if(hiOn)
   {
@@ -833,13 +858,12 @@ static void primSprt8(unsigned char * baseAddr)
  if(!(dwActFixes&8)) AdjustCoord1();
 
  SetRenderMode(GETLE32(&gpuData[0]));
+ if(hiOn) hr_tex_push(baseAddr, spr_can_cap_sprt_2x());
 
  if(bUsingTWin) {DrawSoftwareSpriteTWin(baseAddr,8,8);SPR_UP(8,8);}
  else
  if(usMirror)   {DrawSoftwareSpriteMirror(baseAddr,8,8);SPR_UP(8,8);}
- else           {DrawSoftwareSprite(baseAddr,8,8,
-                                   baseAddr[8],
-                                   baseAddr[9]);SPR_UP(8,8);}
+ else           SPR_DRAW(baseAddr,8,8,baseAddr[8],baseAddr[9]);
 
  bDoVSyncUpdate=TRUE;
 }
@@ -859,13 +883,12 @@ static void primSprt16(unsigned char * baseAddr)
  if(!(dwActFixes&8)) AdjustCoord1();
 
  SetRenderMode(GETLE32(&gpuData[0]));
+ if(hiOn) hr_tex_push(baseAddr, spr_can_cap_sprt_2x());
 
  if(bUsingTWin) {DrawSoftwareSpriteTWin(baseAddr,16,16);SPR_UP(16,16);}
  else
  if(usMirror)   {DrawSoftwareSpriteMirror(baseAddr,16,16);SPR_UP(16,16);}
- else           {DrawSoftwareSprite(baseAddr,16,16,
-                                   baseAddr[8],
-                                   baseAddr[9]);SPR_UP(16,16);}
+ else           SPR_DRAW(baseAddr,16,16,baseAddr[8],baseAddr[9]);
 
  bDoVSyncUpdate=TRUE;
 }
@@ -947,7 +970,7 @@ static void primSprtSRest(unsigned char * baseAddr,unsigned short type)
 
  if(!(dwActFixes&8)) AdjustCoord1();
 
- DrawSoftwareSprite(baseAddr,sW,sH,tX,tY); SPR_UP(sW,sH);
+ SPR_DRAW(baseAddr,sW,sH,tX,tY);
 
  if(sTypeRest && type<4)  
   {
@@ -975,6 +998,7 @@ static void primSprtS(unsigned char * baseAddr)
  sH = GETLEs16(&sgpuData[7]) & 0x1ff;
 
  SetRenderMode(GETLE32(&gpuData[0]));
+ if(hiOn) hr_tex_push(baseAddr, spr_can_cap_sprt_2x());
 
  if(bUsingTWin) {DrawSoftwareSpriteTWin(baseAddr,sW,sH);SPR_UP(sW,sH);}
  else
@@ -988,7 +1012,7 @@ static void primSprtS(unsigned char * baseAddr)
    if(tX+sW>256) {sW=256-tX;sTypeRest+=1;}
    if(tY+sH>256) {sH=256-tY;sTypeRest+=2;}
 
-   DrawSoftwareSprite(baseAddr,sW,sH,tX,tY); SPR_UP(sW,sH);
+   SPR_DRAW(baseAddr,sW,sH,tX,tY);
 
    if(sTypeRest) 
     {

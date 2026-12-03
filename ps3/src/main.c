@@ -202,10 +202,9 @@ static const char *option_value(const char *key)
     if (!strcmp(key, "pcsx_rearmed_display_fps_v2")) return "disabled";
     if (!strcmp(key, "pcsx_rearmed_spu_interpolation")) return "simple";
     if (!strcmp(key, "pcsx_rearmed_spu_reverb")) return "enabled";
-    /* the GPU renderer's hooks run wherever the software renderer runs: keep it
-       on this thread while the RSX renderer is on */
+    /* the GPU and SPU renderers' hooks/capture must stay on the emulating thread */
     if (!strcmp(key, "pcsx_rearmed_gpu_thread_rendering"))
-        return cfg.gpu_thread && !cfg_rsx_on() ? "enabled" : "disabled";
+        return cfg.gpu_thread && !cfg_rsx_on() && !cfg_spu_on() ? "enabled" : "disabled";
     if (!strcmp(key, "pcsx_rearmed_show_overscan")) return "disabled";
     if (!strcmp(key, "pcsx_rearmed_screen_centering")) return "auto";
     if (!strcmp(key, "pcsx_rearmed_vibration")) return "enabled";   /* the Vibration setting: input.c */
@@ -1299,7 +1298,7 @@ static void run_game(const char *path)
                       "(GPU %.2f, sound %.2f, CPU and rest %.2f), audio buffered %u, empty audio blocks %u, renderer %s%s\n",
                       fps_shown, speed_shown, disp_hz, emu_ms, emu_max / 1000.0, gpu_ms, spu_ms, emu_ms - gpu_ms - spu_ms,
                       audio_fill(), audio_underruns(), frame.gpu ? "RSX" : "software",
-                      cfg.gpu_thread && !cfg_rsx_on() ? " + GPU thread" : "");
+                      cfg.gpu_thread && !cfg_rsx_on() && !cfg_spu_on() ? " + GPU thread" : "");
                 emu_us = emu_max = 0; emu_runs = 0;
                 if (cfg.low_latency) {
                     logf_("low latency: %s now; frames that missed their refresh %u, resumed %u times (10 s); "
