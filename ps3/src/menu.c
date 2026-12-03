@@ -436,7 +436,7 @@ static void text_fit(int x, int y, const char *s, uint32_t argb)
 
 /* ---------------- settings ---------------- */
 static const char *filter_names[] = { "Sharp (nearest)", "Smooth (bilinear)", "FXAA (RSX)", "Smoothing on SPUs", "Sharp bilinear", "CRT",
-                                      "CRT, flat", "Scanlines", "LCD grid", "Composite (de-dither)", "Sharpen (CAS)" };
+                                      "CRT-Flat", "Scanlines", "LCD grid", "Composite (de-dither)", "Sharpen (CAS)" };
 /* menu order of the FILTER_* values (CRT and Sharpen/CAS dropped by maintainer selection: CRT shimmers, CAS duplicates the sharpen slider) */
 static const int filter_order[] = { FILTER_SHARP, FILTER_SHARP_BILINEAR, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU,
                                     FILTER_DEDITHER, FILTER_SCANLINES, FILTER_CRT_FLAT, FILTER_LCD };
@@ -454,7 +454,7 @@ static const item_t settings_items[] = {
     { "Renderer", "Software (native): the core's own renderer. Software (SPU): polygons are drawn by the Cell's SPUs (sprites, tiles, lines and texture-window primitives stay on the PPU). RSX: draws 3D at higher resolution on the PS3 GPU (experimental)." },
     { "Texture filter", "Nearest / Bilinear (manual, all modes) / Bilinear (Performance: hardware 15-bit, manual CLUT) / Sharp bilinear (texels stay square, only their edges smoothed). RSX only, upscaled pass only. Native VRAM stays nearest." },
     { "Sprite filter", "Texture filter for sprites (textured GP0 sprites and axis-aligned textured polygons). Nearest keeps small sprites, particles and HUD icons crisp. Same modes as Texture filter. RSX only, upscaled pass only." },
-    { "Picture filter", "How the picture is scaled to your TV, and TV looks such as CRT. Color Correct sliders other than 0 replace it." },
+    { "Picture filter", "How the picture is scaled to your TV, and TV looks such as CRT. Works together with the Color Correct sliders." },
     { "Aspect ratio", "Zoom keeps the PS1 shape and crops the top and bottom." },
     { "Widescreen (GTE Hack 16:9)", "GTE widescreen: 3D vertices projected by the GTE are compressed 3/4, then stretched back to 16:9 on the TV, widening the field of view. Aspect is forced to 16:9 while this is on. Sprites, HUD and 2D backgrounds are not compressed, so they stretch with the display. Takes effect immediately, no game restart." },
     { "Screen size", "Press X to shrink or stretch the picture to fit your TV." },
@@ -496,7 +496,7 @@ static const item_t settings_items[] = {
     { "Low latency", "Less input lag: about a frame. Steps aside in scenes too heavy for it, so it costs no speed." },
     { "BIOS", "Which BIOS boots the game. Auto tries a real BIOS in USRDIR/system first, then the PS3's own, then the built-in HLE. The PS3's own has no BIOS menu. From the next game start." },
     { "Sharpen", "Sharpens the picture (unsharp mask) in the final pass. 0 is off. Applies to all renderers." },
-    { "Colour", "Colour look, or help telling colours apart with colour blindness. Works with every picture filter and with the sliders below." },
+    { "Filter Colour", "Colour look, or help telling colours apart with colour blindness. Works with every picture filter and with the sliders below." },
 };
 #define NSET (int)(sizeof settings_items / sizeof settings_items[0])
 #define SET_ROW 27   /* row height (30-pixel font) */
@@ -518,7 +518,7 @@ static const int set_page_items[NPAGES][10] = {
     { 15, 18, 17 },                          /* Media & Audio: FMV decoding, Skip intro videos, Sound when slow */
     { 12, 13, 14, 27 },                      /* Controls: Left stick as D-pad, Right stick as buttons, Vibration, Analog joystick */
     { 19, 20, 22, 23, 24, 25, 26, 29, 37, 44 },  /* System & Saves: PAL 60 Hz, PS1 logo, VRAM check, Debug log, Memory card 1, Memory card 2, Import PS3 VMC, Enable cheats, Live memory card swap, BIOS */
-    { 30, 31, 32, 33, 34, 45, 46 },           /* Color Correct: Brightness, Contrast, Saturation, Temperature, Gamma, Sharpen, Colour */
+    { 30, 31, 32, 33, 34, 45, 46 },           /* Color Correct: Brightness, Contrast, Saturation, Temperature, Gamma, Sharpen, Filter Colour */
     { 35, 41, 42 },                           /* PGXP: PGXP (steadier 3D), PGXP culling correction, PGXP seam fill */
     { 38, 39, 40 },                          /* Theme UI: Menu shape, Cover, Color preset */
 };

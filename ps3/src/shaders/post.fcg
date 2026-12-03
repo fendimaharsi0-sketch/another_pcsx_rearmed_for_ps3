@@ -1,6 +1,6 @@
 /* Picture filters that work on the finished game picture in the one pass that
    scales it to the screen (the sampler is bilinear), one program per -DPOST:
-   1 CRT, 2 CRT flat (no curvature), 3 scanlines, 4 LCD grid, 5 composite
+   1 CRT, 2 CRT-Flat (no curvature), 3 scanlines, 4 LCD grid, 5 composite
    (de-dither), 6 sharpen (CAS). Every one ends with the Colour setting's matrix.
    uv: picture texture coordinate; px: the size of one PS1 pixel in texture
    coordinates (sharpen: of one texture texel), so lines and cells are PS1 pixels at
