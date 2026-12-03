@@ -520,7 +520,7 @@ static const int set_page_items[NPAGES][10] = {
     { 15, 18, 17 },                          /* Media & Audio: FMV decoding, Skip intro videos, Sound when slow */
     { 12, 13, 14, 27 },                      /* Controls: Left stick as D-pad, Right stick as buttons, Vibration, Analog joystick */
     { 19, 20, 22, 23, 24, 25, 26, 29, 37, 44 },  /* System & Saves: PAL 60 Hz, PS1 logo, VRAM check, Debug log, Memory card 1, Memory card 2, Import PS3 VMC, Enable cheats, Live memory card swap, BIOS */
-    { 47, 30, 31, 32, 33, 34, 45 },           /* Color Correct: Colour, Brightness, Contrast, Saturation, Temperature, Gamma, Sharpen */
+    { 30, 31, 32, 33, 34, 45, 47 },           /* Color Correct: Brightness, Contrast, Saturation, Temperature, Gamma, Sharpen, Colour */
     { 35, 41, 42 },                           /* PGXP: PGXP (steadier 3D), PGXP culling correction, PGXP seam fill */
     { 38, 39, 40 },                          /* Theme UI: Menu shape, Cover, Color preset */
 };
