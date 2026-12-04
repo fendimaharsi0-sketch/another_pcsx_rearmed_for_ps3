@@ -6,10 +6,10 @@
 #include <stddef.h>
 #include <ppu-types.h>
 
-#define APP_ID    "PCSR00003"
+#define APP_ID    "PCSR00002"
 /* the PS1 BIOS of the PS3's own PS1 emulator (512 KiB or 4 MiB; the core reads the first 512 KiB) */
 #define PS3_BIOS "/dev_flash/ps1emu/ps1_rom.bin"
-#define APP_TITLE "Another PCSX-ReARMed for PS3 (Research)"
+#define APP_TITLE "Another PCSX-ReARMed for PS3"
 #define APP_VERSION "0.1 (build 72)"   /* logs only; not shown in the game list (version lives on the release page) */
 #ifndef APP_DIR   /* overridable for the host UI tests */
 #define APP_DIR   "/dev_hdd0/game/" APP_ID "/USRDIR"
@@ -161,7 +161,6 @@ void video_draw_overlay_rows(int y0, int y1);
 int  video_overlay_border(void);   /* black border left of the game picture, overlay pixels */
 void video_borders_dirty(void);    /* clear the borders again (something was drawn there) */
 void video_present(void);
-void game_screenshot_request(const char *name);   /* pause menu: capture the next clean presented frame as a PNG (hook-free: the game loop does it, video.c untouched) */
 void video_flush_cpu_writes(const void *p, size_t n);
 /* RSX state shared with the GPU renderer backend */
 struct _gcmCtxData;
