@@ -6,10 +6,10 @@
 #include <stddef.h>
 #include <ppu-types.h>
 
-#define APP_ID    "PCSR00002"
+#define APP_ID    "PCSR00003"
 /* the PS1 BIOS of the PS3's own PS1 emulator (512 KiB or 4 MiB; the core reads the first 512 KiB) */
 #define PS3_BIOS "/dev_flash/ps1emu/ps1_rom.bin"
-#define APP_TITLE "Another PCSX-ReARMed for PS3"
+#define APP_TITLE "Another PCSX-ReARMed for PS3 (Research)"
 #define APP_VERSION "0.1 (build 72)"   /* logs only; not shown in the game list (version lives on the release page) */
 #ifndef APP_DIR   /* overridable for the host UI tests */
 #define APP_DIR   "/dev_hdd0/game/" APP_ID "/USRDIR"
@@ -100,6 +100,7 @@ typedef struct {
     int pgxp;               /* PGXP-lite: 1 GTE vertices at sub-pixel positions (RSX renderer), 2 also perspective-correct textures */
     int pgxp_culling;       /* PGXP culling correction: recompute triangle culling (NCLIP) from the lite table (per game, default off; only effective while pgxp != 0) */
     int pgxp_seam;          /* PGXP seam fill: 0 1/2 pixel, 1 1/4 pixel, 2 off (hwr_pgxp_grow); a supplement to culling, not a replacement */
+    int quickmenu_hotkey;   /* quick-menu hotkey: 0 = Start+Select, 1 = L3+R3 */
 } settings_t;
 extern settings_t cfg;
 int cfg_auto_target_h(void);  /* resolved auto resolution target height, 0 = Manual/off */
@@ -160,6 +161,7 @@ void video_draw_overlay_rows(int y0, int y1);
 int  video_overlay_border(void);   /* black border left of the game picture, overlay pixels */
 void video_borders_dirty(void);    /* clear the borders again (something was drawn there) */
 void video_present(void);
+void game_screenshot_request(const char *name);   /* pause menu: capture the next clean presented frame as a PNG (hook-free: the game loop does it, video.c untouched) */
 void video_flush_cpu_writes(const void *p, size_t n);
 /* RSX state shared with the GPU renderer backend */
 struct _gcmCtxData;
@@ -221,7 +223,7 @@ const char *input_names(uint32_t buttons, char *out, size_t n);
 /* ---- menu.c ---- */
 /* runs the game list / settings; returns the path of the game to start, or NULL to quit */
 const char *menu_run(void);
-/* in-game menu (SELECT+START); returns 1 to return to the game list */
+/* in-game menu (quick-menu hotkey); returns 1 to return to the game list */
 int menu_ingame(void);
 
 /* ---- main.c ---- */
