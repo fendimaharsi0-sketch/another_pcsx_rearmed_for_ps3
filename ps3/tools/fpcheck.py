@@ -5,8 +5,9 @@ and H1) but does not keep temporaries off it. After the first write to oCol, any
 temporary written to H0/H1/R0 overwrites the colour, and a read of one of them
 gets the colour instead of the temporary (this gave the RSX FXAA its dark
 "cartoon" outlines). usage: fpcheck.py file.fp40 ..."""
-import re, sys
+import os, re, sys
 ALIAS = ('H0', 'H1', 'R0')
+DISABLE_PC_OPS = re.compile(r'^(DP2|DP2A|DP3|DP4|MUL|DIV|NRM)')
 def comps(op):
     m = re.search(r'\.([xyzw]+)', op)
     return set(m.group(1)) if m else set('xyzw')
@@ -22,6 +23,7 @@ def read_comps(opcode, dst, src):
     return {swz['xyzw'.index(c)] for c in comps(dst)}
 bad = 0
 for path in sys.argv[1:]:
+    check_pc = os.path.basename(path).startswith('hwr_')
     written = set()
     for n, line in enumerate(open(path), 1):
         line = line.split('#')[0].strip().rstrip(';')
@@ -32,6 +34,10 @@ for path in sys.argv[1:]:
             continue
         ops = [o.strip() for o in parts[1].split(',')]
         dst, srcs = ops[0], ops[1:]
+        if check_pc and DISABLE_PC_OPS.match(parts[0]):
+            for s in srcs:
+                if 'fragment.texcoord' in s:
+                    print('%s:%d: %s disables perspective correction on %s: %s' % (path, n, parts[0], s, line)); bad += 1
         if written:
             for s in srcs:
                 r = re.match(r'-?\|?(H0|H1|R0)\b', s)

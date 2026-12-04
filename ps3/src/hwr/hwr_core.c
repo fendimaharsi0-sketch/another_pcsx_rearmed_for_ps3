@@ -11,7 +11,7 @@
 #define OPCAP     4096
 /* queued vertices that trigger a submit mid-frame, so the GPU draws while the
    CPU keeps emulating instead of getting the whole frame at the end */
-#define CHUNK     2048
+#define CHUNK     8192
 #define MAXDIRTY  32
 #define MAXSNAPS  12      /* per frame; beyond this the frame falls back to software */
 
@@ -285,11 +285,13 @@ static void op_area(hwr_op *o, const int *b)
 }
 
 /* area of n vertices clipped to the scissor (exclusive end) into pb: min/max in
-   float, then 4 conversions (each costs a load-hit-store on the PPU); truncation
-   is monotonic, so this equals converting every vertex */
+   float, then 4 conversions batched through a stack array so the PPU pays one
+   load-hit-store instead of four; truncation is monotonic, so this equals
+   converting every vertex */
 static void prim_area(const pv *p, int n, const int *sc)
 {
     int i;
+    volatile int32_t b[4];
     float fx0 = p[0].x, fy0 = p[0].y, fx1 = p[0].x, fy1 = p[0].y;
     for (i = 1; i < n; i++) {
         if (p[i].x < fx0) fx0 = p[i].x;
@@ -297,7 +299,8 @@ static void prim_area(const pv *p, int n, const int *sc)
         if (p[i].x > fx1) fx1 = p[i].x;
         if (p[i].y > fy1) fy1 = p[i].y;
     }
-    pb[0] = (int)fx0; pb[1] = (int)fy0; pb[2] = (int)fx1 + 1; pb[3] = (int)fy1 + 1;
+    b[0] = (int32_t)fx0; b[1] = (int32_t)fy0; b[2] = (int32_t)fx1; b[3] = (int32_t)fy1;
+    pb[0] = b[0]; pb[1] = b[1]; pb[2] = b[2] + 1; pb[3] = b[3] + 1;
     if (pb[0] < sc[0]) pb[0] = sc[0];
     if (pb[1] < sc[1]) pb[1] = sc[1];
     if (pb[2] > sc[2]) pb[2] = sc[2];
@@ -316,13 +319,15 @@ static void set_prog(void)
 }
 
 /* tmpl.pass and tmpl.a are set by emit() for the vertices it writes */
-static void put(hwr_vtx *d, const pv *p)
+static inline void put(hwr_vtx *d, const pv *p)
 {
-    *d = tmpl;
     d->x = p->x; d->y = p->y; d->u = p->u; d->v = p->v;
-    d->r = p->r; d->g = p->g; d->b = p->b;
+    d->r = p->r; d->g = p->g; d->b = p->b; d->z = tmpl.z;
+    memcpy(&d->tpx, &tmpl.tpx, 32);
     if (pg_poly) {
-        d->pgx = p->qx; d->pgy = p->qy; d->pgz = p->qz;   /* (see do_poly) */
+        d->pgx = p->qx; d->pgy = p->qy; d->pgz = p->qz; d->pgw = 0;
+    } else {
+        memset(&d->pgx, 0, 8);
     }
 }
 
@@ -597,6 +602,21 @@ static void tex_setup(int textured, int raw, int cx, int cy, int umin, int umax,
 static float mn3(float a, float b, float c) { return a < b ? (a < c ? a : c) : (b < c ? b : c); }
 static float mx3(float a, float b, float c) { return a > b ? (a > c ? a : c) : (b > c ? b : c); }
 
+/* 1 / x, x != 0: PPU's fres + one Newton step (~24-bit precision, no fdiv stall) */
+static inline float fast_rcp(float x)
+{
+#if defined(__powerpc__) || defined(__PPU__)
+    float yf;
+    double d = x, y;
+    __asm__("fres %0,%1" : "=f" (yf) : "f" (x));
+    y = yf;
+    y = y * (2.0 - d * y);
+    return (float)y;
+#else
+    return 1.f / x;
+#endif
+}
+
 /* the PS1 skips polygons wider than 1023 or taller than 511 pixels */
 static int too_big(const pv *a, const pv *b, const pv *c)
 {
@@ -706,7 +726,7 @@ static void ps1_sample_shift(pv *t, int n, int tex, int gour)
         if (!tex && !gour) continue;
         det = e1x * e2y - e2x * e1y;
         if (det > -0.5f && det < 0.5f) continue;      /* degenerate: nothing is drawn anyway */
-        ix = 1.f / det;
+        ix = fast_rcp(det);
         if (tex) {
             float du1 = b->u - a->u, du2 = c->u - a->u;
             float gx = (du1 * e2y - du2 * e1y) * ix, gy = (du2 * e1x - du1 * e2x) * ix;
@@ -827,15 +847,16 @@ static inline void seen_add(int h, int add)
     }
     seen[h].v = (uint16_t)v;
 }
-/* 1 / sqrt(x), x > 0: the PPU's estimate and two Newton steps (relative error
-   about 1e-6; offsets of a fraction of a pixel need far less), without the
+/* 1 / sqrt(x), x > 0: the PPU's estimate and one Newton step (relative error
+   about 1e-3; offsets of a fraction of a pixel need far less), without the
    divide and square root that each stall the PPU for dozens of cycles */
 static inline float seam_rsqrt(float x)
 {
 #if defined(__powerpc__) || defined(__PPU__)
+    float yf;
     double d = x, y;
-    __asm__("frsqrte %0,%1" : "=d" (y) : "d" (d));
-    y = y * (1.5 - 0.5 * d * y * y);
+    __asm__("frsqrte %0,%1" : "=f" (yf) : "f" (x));
+    y = yf;
     y = y * (1.5 - 0.5 * d * y * y);
     return (float)y;
 #else
@@ -1050,23 +1071,22 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
             if (nz == n) {
                 for (i = 0; i < n; i++) if (z[i][1] != 0.f) alt |= 1 << i;
                 if (!alt) {
+                    float zlo;
                     for (i = 0; i < n; i++) zz[i] = z[i][0];
-                    ok = pgxp_depths_fit(px, py, zz, n);
+                    ok = pgxp_depths_fit_mm(px, py, zz, n, &zlo, &zmax);
                 } else {
                     float bhi = 0.f, blo = 1.f, zb[4];
                     m = alt;
                     for (;;) {
                         float lo, hi;
                         for (i = 0; i < n; i++) zz[i] = (m >> i) & 1 ? z[i][1] : z[i][0];
-                        if (pgxp_depths_fit(px, py, zz, n)) {
-                            lo = hi = zz[0];
-                            for (i = 1; i < n; i++) { if (zz[i] < lo) lo = zz[i]; if (zz[i] > hi) hi = zz[i]; }
+                        if (pgxp_depths_fit_mm(px, py, zz, n, &lo, &hi)) {
                             if (!ok || hi * blo < bhi * lo) { bhi = hi; blo = lo; for (i = 0; i < n; i++) zb[i] = zz[i]; ok = 1; }   /* hi / lo smallest */
                         }
                         if (!m) break;
                         m = (m - 1) & alt;
                     }
-                    if (ok) for (i = 0; i < n; i++) zz[i] = zb[i];
+                    if (ok) { for (i = 0; i < n; i++) zz[i] = zb[i]; zmax = bhi; }
                 }
             }
             /* otherwise repair the odd corner (pgxp_depth.h) rather than drawing the
@@ -1074,12 +1094,14 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
             if (!ok && nz >= n - 1) {
                 for (i = 0; i < n; i++) zz[i] = z[i][0];
                 ok = pgxp_depths(px, py, zz, n);
-                if (ok) hwr_pgxp_misfit++;
+                if (ok) {
+                    hwr_pgxp_misfit++;
+                    zmax = 0.f;
+                    for (i = 0; i < n; i++) if (zz[i] > zmax) zmax = zz[i];
+                }
             }
             if (ok) {
-                float iz;
-                for (i = 0; i < n; i++) if (zz[i] > zmax) zmax = zz[i];
-                iz = 1.f / zmax;
+                float iz = fast_rcp(zmax);
                 for (i = 0; i < n; i++) p[i].ow = zz[i] * iz;
             }
             if (p[0].ow > 0.f) hwr_pgxp_persp++;
@@ -1103,24 +1125,25 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
             const int *o = n == 4 ? o4 : o3;
             float qx[4], qy[4], ax[4], ay[4], area = 0.f, g[4], ex[4], ey[4], el[4];
             union { float f[8]; uint32_t u[8]; } cb;
-            uint64_t eh[4];
+            uint64_t eh[4], cr[4];
             int slot[4], grew;
             int ng = 0;
-            seen_new_frame();
             for (i = 0; i < n; i++) {
                 qx[i] = p[o[i]].x + p[o[i]].ox; qy[i] = p[o[i]].y + p[o[i]].oy;
                 cb.f[2 * i] = qx[i] * 256.f + SEEN_MAGIC; cb.f[2 * i + 1] = qy[i] * 256.f + SEEN_MAGIC;
             }
-            for (i = 0; i < n; i++) {
-                int j = i + 1 == n ? 0 : i + 1;
-                eh[i] = seen_hash(seen_corner(cb.u[2 * i], cb.u[2 * i + 1]), seen_corner(cb.u[2 * j], cb.u[2 * j + 1]));
-                __builtin_prefetch(&seen[SEEN_SLOT(eh[i])]);   /* loaded while the sums below run */
-            }
-            /* the edges (corner i to the next) and their squared lengths */
+            seen_new_frame();
+            /* the edges (corner i to the next) and their squared lengths: computed before reading cb.u so the PPU store-to-load gap fills with edge math */
             for (i = 0; i < n; i++) {
                 int j = i + 1 == n ? 0 : i + 1;
                 ex[i] = qx[j] - qx[i]; ey[i] = qy[j] - qy[i]; el[i] = ex[i] * ex[i] + ey[i] * ey[i];
                 area += qx[i] * qy[j] - qx[j] * qy[i];
+            }
+            for (i = 0; i < n; i++) cr[i] = seen_corner(cb.u[2 * i], cb.u[2 * i + 1]);
+            for (i = 0; i < n; i++) {
+                int j = i + 1 == n ? 0 : i + 1;
+                eh[i] = seen_hash(cr[i], cr[j]);
+                __builtin_prefetch(&seen[SEEN_SLOT(eh[i])]);   /* loaded while area/seen_find run */
             }
             /* a sliver under a pixel thick (GT2 draws such grey ones along its
                cars' wheels) hardly shows on the PS1; moved out it would be a
@@ -1150,7 +1173,7 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
                 for (i = 0; i < n; i++) {
                     int pr = i ? i - 1 : n - 1;
                     float e1x = ex[pr], e1y = ey[pr], e2x = ex[i], e2y = ey[i], k, g1 = g[pr], g2 = g[i];
-                    float n1x, n1y, n2x, n2y, det;
+                    float det;
                     ax[i] = ay[i] = 0.f;
                     if (el[pr] < 1e-6f || el[i] < 1e-6f || (g1 == 0.f && g2 == 0.f)) continue;
                     if (g1 == g2) {
@@ -1158,17 +1181,16 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
                            move out by the same amount; a sharp corner at most ~2.8 times */
                         k = 1.f + e1x * e2x + e1y * e2y;
                         if (k < 0.25f) k = 0.25f;
-                        k = sd * g1 / k;
+                        k = sd * g1 * fast_rcp(k);
                         ax[i] = (e1y + e2y) * k; ay[i] = -(e1x + e2x) * k;
                         continue;
                     }
                     /* one edge moves, the other stays: the corner goes where the
-                       moved edge's line meets the other edge's line */
-                    n1x = sd * e1y; n1y = -sd * e1x; n2x = sd * e2y; n2y = -sd * e2x;   /* outward normals */
-                    det = n1x * n2y - n1y * n2x;
+                       moved edge's line meets the other edge's line (sd * sd == 1) */
+                    det = e1x * e2y - e1y * e2x;
                     if (det > -0.05f && det < 0.05f) continue;   /* (nearly) straight on: leave the corner */
-                    det = 1.f / det;
-                    ax[i] = (g1 * n2y - g2 * n1y) * det; ay[i] = (n1x * g2 - n2x * g1) * det;
+                    det = sd * fast_rcp(det);
+                    ax[i] = (g2 * e1x - g1 * e2x) * det; ay[i] = (e1y * g2 - e2y * g1) * det;
                     k = ax[i] * ax[i] + ay[i] * ay[i];
                     if (k > lim * lim) { k = lim * seam_rsqrt(k); ax[i] *= k; ay[i] *= k; }
                 }

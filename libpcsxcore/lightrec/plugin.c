@@ -108,6 +108,11 @@ static void cop2_op(struct lightrec_state *state, u32 func)
 	gteDispatch((psxCP2Regs *)regs->cp2d, func);
 }
 
+static lightrec_cop2_fn cop2_get(u32 func)
+{
+	return (lightrec_cop2_fn)gteGetHandler(func);
+}
+
 static bool has_interrupt(void)
 {
 	struct lightrec_registers *regs = lightrec_get_registers(lightrec_state);
@@ -475,6 +480,7 @@ static bool lightrec_can_hw_direct(u32 kaddr, bool is_write, u8 size)
 
 static const struct lightrec_ops lightrec_ops = {
 	.cop2_op = cop2_op,
+	.cop2_get = cop2_get,
 	.enable_ram = lightrec_enable_ram,
 	.hw_direct = lightrec_can_hw_direct,
 	.code_inv = LIGHTREC_CODE_INV ? lightrec_code_inv : NULL,

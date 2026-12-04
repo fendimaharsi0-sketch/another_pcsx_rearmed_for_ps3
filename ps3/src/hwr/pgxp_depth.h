@@ -33,11 +33,12 @@ static float pgxp_plane_q(const float *x, const float *y, const float *z, int k)
 
 /* (divisions are slow on the PS3's PPU, tens of cycles each, and this runs for
    every textured polygon: one reciprocal per corner used, one for the plane) */
-static inline int pgxp_depths_fit(const float *x, const float *y, const float *z, int n)
+static inline int pgxp_depths_fit_mm(const float *x, const float *y, const float *z, int n, float *zlo, float *zhi)
 {
     float zmin = z[0], zmax = z[0];
     int i;
     for (i = 1; i < n; i++) { if (z[i] < zmin) zmin = z[i]; if (z[i] > zmax) zmax = z[i]; }
+    *zlo = zmin; *zhi = zmax;
     if (zmin <= 0.f || zmax > 64.f * zmin) return 0;
     if (n == 4) {   /* the fourth corner against the plane through the other three (pgxp_plane_q), division-free */
         float x1 = x[1] - x[0], y1 = y[1] - y[0], x2 = x[2] - x[0], y2 = y[2] - y[0];
@@ -55,6 +56,12 @@ static inline int pgxp_depths_fit(const float *x, const float *y, const float *z
         }
     }
     return zmax <= 2.f * zmin;   /* a triangle (or a quad with three corners in a line) */
+}
+
+static inline int pgxp_depths_fit(const float *x, const float *y, const float *z, int n)
+{
+    float zlo, zhi;
+    return pgxp_depths_fit_mm(x, y, z, n, &zlo, &zhi);
 }
 
 static int pgxp_depths(const float *x, const float *y, float *z, int n)
