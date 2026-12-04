@@ -499,13 +499,14 @@ static const item_t settings_items[] = {
     { "Sharpen", "Sharpens the picture (unsharp mask) in the final pass. 0 is off. Applies to all renderers." },
     { "SPU priority", "The Cell SPU group the polygon renderer runs on: High (0) lets it win against the PPU threads, Normal (100) leaves them room. Applies immediately. High can starve the audio feeder, which also runs at 100." },
     { "Filter Colour", "Colour look, or help telling colours apart with colour blindness. Works with every picture filter and with the sliders below." },
+    { "Quick menu hotkey", "Buttons that open the in-game menu. L3+R3 is an alternative when a game needs Start or Select held; some games use L3+R3 themselves (Ape Escape: crawl + hide)." },
 };
 #define NSET (int)(sizeof settings_items / sizeof settings_items[0])
 #define SET_ROW 27   /* row height (30-pixel font) */
 #define SET_VISIBLE 17   /* rows shown above the help line; the list scrolls past them */
 
 /* ---------------- settings pages ----------------
-   The 47 settings are grouped into 8 pages, flipped with L1/R1 (top row).
+   The 48 settings are grouped into 8 pages, flipped with L1/R1 (top row).
    set_page_items[p] lists the GLOBAL settings_items indexes on page p, in
    display order; set_page_counts[p] is its length. Every item must appear
    exactly once: the typedef below fails the build if the counts stop adding
@@ -518,14 +519,14 @@ static const int set_page_items[NPAGES][10] = {
     { 0, 16, 21, 8, 11, 28, 43 },               /* Performance: CPU, PS1 CPU speed, Speed limit, Frame skip, GPU thread, Turbo CD, Low latency (46 SPU priority hidden) */
     { 1, 36, 2, 3, 4, 5, 6, 7, 9, 10 },      /* Picture: Renderer, Auto resolution, Texture filter, Sprite filter, Picture filter, Aspect, Widescreen, Screen size, Dithering, Show FPS */
     { 15, 18, 17 },                          /* Media & Audio: FMV decoding, Skip intro videos, Sound when slow */
-    { 12, 13, 14, 27 },                      /* Controls: Left stick as D-pad, Right stick as buttons, Vibration, Analog joystick */
+    { 12, 13, 14, 27, 48 },               /* Controls: Left stick as D-pad, Right stick as buttons, Vibration, Analog joystick, Quick menu hotkey */
     { 19, 20, 22, 23, 24, 25, 26, 29, 37, 44 },  /* System & Saves: PAL 60 Hz, PS1 logo, VRAM check, Debug log, Memory card 1, Memory card 2, Import PS3 VMC, Enable cheats, Live memory card swap, BIOS */
     { 30, 31, 32, 33, 34, 45, 47 },           /* Color Correct: Brightness, Contrast, Saturation, Temperature, Gamma, Sharpen, Filter Colour */
     { 35, 41, 42 },                           /* PGXP: PGXP (steadier 3D), PGXP culling correction, PGXP seam fill */
     { 38, 39, 40 },                          /* Theme UI: Menu shape, Cover, Color preset */
 };
-static const int set_page_counts[NPAGES] = { 7, 10, 3, 4, 10, 7, 3, 3 };
-typedef char set_pages_cover_all[(7 + 10 + 3 + 4 + 10 + 7 + 3 + 3 == NSET - 1) ? 1 : -1];
+static const int set_page_counts[NPAGES] = { 7, 10, 3, 5, 10, 7, 3, 3 };
+typedef char set_pages_cover_all[(7 + 10 + 3 + 5 + 10 + 7 + 3 + 3 == NSET - 1) ? 1 : -1];
 /* per-page cursor memory: the row each page was left on (reset on panel open) */
 static int set_page_row[NPAGES];
 static int set_page_of(int g)
@@ -669,6 +670,7 @@ static void setting_value(int i, char *b, size_t n)
     case 43: snprintf(b, n, "%s", cfg.low_latency ? "On" : "Off"); break;
     case 44: { int k = bios_index(); snprintf(b, n, "%.30s", k == 0 ? "Auto" : k == 1 ? "Built-in (HLE)" : bios_names[k - 2][0] == '/' ? "PS3's own (ps1_rom.bin)" : bios_names[k - 2]); } break;
     case 46: snprintf(b, n, "%s", cfg.spu_prio ? "Normal (100)" : "High (0)"); break;
+    case 48: snprintf(b, n, "%s", cfg.quickmenu_hotkey ? "L3+R3" : "Start+Select"); break;
     }
 }
 
@@ -857,6 +859,7 @@ static void setting_change_(int i, int dir, int in_game)
     case 46:                                            /* High (0) / Normal (100), applied live */
         spu_poly_set_priority(cfg.spu_prio ? 0 : 100);
         break;
+    case 48: cfg.quickmenu_hotkey ^= 1; break;
     }
 }
 
@@ -2290,7 +2293,8 @@ const char *menu_run(void)
                         : sel == 1
                         ? "X boot BIOS    Triangle settings    Square rescan    L1 R1 letter"
                         : foot,
-                    "In game: SELECT + START opens the menu (save states, settings)");
+                    cfg.quickmenu_hotkey ? "In game: L3 + R3 opens the menu (save states, settings)"
+                                         : "In game: SELECT + START opens the menu (save states, settings)");
         }
         frame_end();
     }

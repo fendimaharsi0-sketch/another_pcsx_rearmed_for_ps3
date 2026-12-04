@@ -1155,9 +1155,11 @@ static void run_game(const char *path)
             hooks_apply_gpu_settings();
         }
 
-        /* SELECT+START opens the in-game menu (on release, so the game never sees both) */
-        if ((p0->buttons & (PAD_SELECT | PAD_START)) == (PAD_SELECT | PAD_START)) combo_held = 1;
-        else if (combo_held && !(p0->buttons & (PAD_SELECT | PAD_START))) {
+        /* quick-menu hotkey (on release, so the game never sees both):
+           Start+Select, or L3+R3 when that is chosen in the Controls page */
+        uint32_t qm = cfg.quickmenu_hotkey ? (PAD_L3 | PAD_R3) : (PAD_SELECT | PAD_START);
+        if ((p0->buttons & qm) == qm) combo_held = 1;
+        else if (combo_held && !(p0->buttons & qm)) {
             combo_held = 0;
             audio_pause(1);
             input_rumble_stop();            /* no vibration in the menu */
