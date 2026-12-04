@@ -1509,6 +1509,7 @@ static int full_vram_read(int x, int y, int w, int h)
    regions (X-Files), the software renderer draws too as a reference; occasional
    reads or reads of areas the RSX never drew stay on the fast RSX path. */
 #define SHADOW_READ_FRAMES 48
+#define SHADOW_KEEP_FRAMES 16
 #define SHADOW_WINDOW 60
 #define SHADOW_IDLE 30
 static int cmd_check(const uint32_t *list, const uint32_t *end);
@@ -1519,7 +1520,19 @@ static void cpu_vram_read(int x, int y, int w, int h)
 {
     unsigned f = R.pframes;
     int synced;
-    if (R.check || R.shadow) { if (gpulib_read_by_cpu) R.read_last = f; return; }   /* the core's VRAM is exact */
+    if (R.check) { if (gpulib_read_by_cpu) R.read_last = f; return; }   /* the core's VRAM is exact */
+    if (R.shadow) {
+        if (!gpulib_read_by_cpu) return;
+        nrd = 0;
+        split_rect(x, y, w, h, read_collect);
+        if (!nrd) return;   /* undrawn CPU areas cannot hold the software renderer on */
+        if (!R.read_n || f != R.read_last) {
+            if (!R.read_n) R.read_win = f;
+            R.read_last = f;
+            R.read_n++;
+        }
+        return;
+    }
     synced = full_vram_read(x, y, w, h);
     /* only count real RSX readbacks triggered by the game's CPU */
     if (!gpulib_read_by_cpu || !synced) return;
@@ -1535,14 +1548,19 @@ static void cpu_vram_read(int x, int y, int w, int h)
     logf_("hwr: the game reads VRAM back often: the software renderer draws too (exact reads)\n");
 }
 
-/* ~0.5 s without reads: the RSX alone again (it drew everything meanwhile too) */
+/* ~0.5 s without reads, or no sustained per-frame reads: the RSX alone again */
 static void shadow_idle_check(void)
 {
-    if (!R.shadow || R.pframes - R.read_last < SHADOW_IDLE) return;
-    R.shadow = 0;
+    unsigned f = R.pframes;
+    if (!R.shadow) return;
+    if (f - R.read_last < SHADOW_IDLE) {
+        if (!R.read_n || f - R.read_win < SHADOW_WINDOW) return;
+        if (R.read_n >= SHADOW_KEEP_FRAMES) { R.read_win = f; R.read_n = 0; return; }
+    }
+    R.shadow = 0; R.read_n = 0;
     gpu_frontend_hooks.cmd = cmd_timed;
     gpu_frontend_hooks.vram_copy = full_vram_copy;
-    logf_("hwr: no VRAM reads for 10 s: the software renderer stops drawing\n");
+    logf_("hwr: no continuous VRAM reads: the software renderer stops drawing\n");
 }
 
 /* A VRAM-to-VRAM copy (GP0 80h) done by the RSX in the native VRAM: through the
