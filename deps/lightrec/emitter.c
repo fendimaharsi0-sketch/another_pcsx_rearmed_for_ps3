@@ -1202,9 +1202,9 @@ static void rec_special_MTLO(struct lightrec_cstate *state,
 	rec_alu_mv_lo_hi(state, block, offset, REG_LO, c.r.rs);
 }
 
-static void call_to_c_wrapper(struct lightrec_cstate *state,
-			      const struct block *block, u32 arg,
-			      enum c_wrappers wrapper)
+static void emit_c_wrapper_call(struct lightrec_cstate *state,
+				const struct block *block,
+				intptr_t fn, u32 arg, void *wrapper_fn)
 {
 	struct regcache *reg_cache = state->reg_cache;
 	jit_state_t *_jit = block->_jit;
@@ -1217,12 +1217,26 @@ static void call_to_c_wrapper(struct lightrec_cstate *state,
 #endif
 
 	jit_prepare();
-	jit_pushargi((intptr_t)state->state->c_wrappers[wrapper]);
+	jit_pushargi(fn);
 	jit_pushargi(arg);
 
 	lightrec_regcache_mark_live(reg_cache, _jit);
-	jit_calli(state->state->c_wrapper);
+	jit_calli(wrapper_fn);
 	lightrec_regcache_mark_live(reg_cache, _jit);
+}
+
+static void call_to_c_wrapper(struct lightrec_cstate *state,
+			      const struct block *block, u32 arg,
+			      enum c_wrappers wrapper)
+{
+	void *wrapper_fn = (wrapper == C_WRAPPER_CP || wrapper == C_WRAPPER_MFC ||
+			    wrapper == C_WRAPPER_SWC2 || wrapper == C_WRAPPER_SWC2_NOINV)
+		? state->state->c_wrapper_nocycle
+		: state->state->c_wrapper;
+
+	emit_c_wrapper_call(state, block,
+			    (intptr_t)state->state->c_wrappers[wrapper],
+			    arg, wrapper_fn);
 }
 
 static void rec_io(struct lightrec_cstate *state,
@@ -1705,7 +1719,18 @@ static void rec_store(struct lightrec_cstate *state,
 	   scratchpad: many per vertex in some games, and C calls cost) */
 	if (is_swc2 && lightrec_swc2_hook && c.i.rt >= 12 && c.i.rt <= 15
 	    && mode != LIGHTREC_IO_SCRATCH) {
-		rec_io(state, block, offset, true, false);
+		if (mode == LIGHTREC_IO_RAM || mode == LIGHTREC_IO_DIRECT) {
+			if (op_flag_movi(flags)) {
+				rec_movi(state, block, offset, true);
+				c.i.imm = 0;
+			}
+			lightrec_clean_reg_if_loaded(state->reg_cache, block->_jit,
+						     c.i.rs, false);
+			call_to_c_wrapper(state, block, c.opcode,
+					  no_invalidate ? C_WRAPPER_SWC2_NOINV : C_WRAPPER_SWC2);
+		} else {
+			rec_io(state, block, offset, true, false);
+		}
 		return;
 	}
 
@@ -2708,6 +2733,15 @@ static void rec_CP(struct lightrec_cstate *state,
 
 	jit_name(__func__);
 	jit_note(__FILE__, __LINE__);
+
+	if (c.i.op != OP_CP0 && state->state->ops.cop2_get) {
+		lightrec_cop2_fn fn = state->state->ops.cop2_get(c.opcode);
+		if (fn) {
+			emit_c_wrapper_call(state, block, (intptr_t)fn, c.opcode,
+					    state->state->c_wrapper_cp);
+			return;
+		}
+	}
 
 	call_to_c_wrapper(state, block, c.opcode, C_WRAPPER_CP);
 }

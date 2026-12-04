@@ -151,6 +151,8 @@ enum c_wrappers {
 	C_WRAPPER_MFC,
 	C_WRAPPER_MTC,
 	C_WRAPPER_CP,
+	C_WRAPPER_SWC2,
+	C_WRAPPER_SWC2_NOINV,
 	C_WRAPPERS_COUNT,
 };
 
@@ -180,8 +182,8 @@ struct lightrec_state {
 	u32 exit_flags;
 	u32 old_cycle_counter;
 	u32 cycles_per_op;
-	void *c_wrapper;
-	struct block *dispatcher, *c_wrapper_block;
+	void *c_wrapper, *c_wrapper_nocycle, *c_wrapper_cp;
+	struct block *dispatcher, *c_wrapper_block, *c_wrapper_nocycle_block, *c_wrapper_cp_block;
 	void *c_wrappers[C_WRAPPERS_COUNT];
 	struct blockcache *block_cache;
 	struct recompiler *rec;

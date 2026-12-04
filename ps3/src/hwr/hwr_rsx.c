@@ -83,6 +83,7 @@ static struct {
     rsxFragmentProgram *fblit; u32 fblit_off, fblit_unit;
     u8 *vring; u32 vring_off; u32 vpos, mpos;   /* mpos: in the copy-quad part */
     volatile u32 *label, *blabel; u32 seq, bseq;
+    u32 vslot_seq[8], sslot_seq[4], vcleared, scleared;
     rsxVertexProgram *vp; void *vpu;
     /* program sets: [0] byte-decoding programs, [1] fast programs (texture unit decodes) */
     rsxVertexProgram *vps[2]; void *vpus[2];
@@ -108,7 +109,8 @@ static struct {
     u32 zc;                       /* native-pass depth counter (triangles since the last depth clear) */
     int nat_one;                  /* current native surface writes X = 1 (-1: not set) */
     int fix_blend, fix_alpha, fix_depth;   /* bit-15 fix-up pass variant (self-test picks) */
-    u32 cpu_waits, syncs_in, syncs_out;
+    u32 cpu_waits, w_site[4], syncs_in, syncs_out;
+    u64 vring_bytes;
     u64 sync_ticks;               /* timebase ticks spent in CPU<->RSX VRAM syncs */
     /* where the GPU time goes (timebase ticks, since the last stats line) */
     u64 t_cmd, t_submit, t_copy, t_wait, t_present, t_up, t_nat;
@@ -199,13 +201,14 @@ static void give_up(const char *why)
 }
 
 /* waits for the RSX to pass sequence s; after 2 s assume it is stuck */
-static int wait_seq(u32 s)
+static int wait_seq_at(u32 s, int site)
 {
     int n = 0;
     if (seq_done(s)) return 1;
     if (R.dead) return 0;
     rsxFlushBuffer(rsx_ctx);
     R.cpu_waits++;
+    R.w_site[site & 3]++;
     {
     u64 t0 = gpulib_prof_now();
     while (!seq_done(s)) {
@@ -216,6 +219,7 @@ static int wait_seq(u32 s)
     }
     return 1;
 }
+static inline int wait_seq(u32 s) { return wait_seq_at(s, 3); }
 
 /* everything queued so far is drawn and in memory */
 static int drain(void)
@@ -826,32 +830,54 @@ static void rsxr_submit(hwr_dev *d, const hwr_op *ops, int nops, const hwr_vtx *
  * (or the other way round). */
 extern int pgxp_lite_on;
 extern int pgxp_cull_track;   /* core, libpcsxcore/pgxp_lite.c: the culling correction's effective track */
-static int pgxp_on(void) { return pgxp_lite_on; }
+/* Normalize any non-zero pgxp_lite_on (1 = on, 2+ = on+texture) to 1 so
+ * ring_sync(lite) matches rsxr_vtx_area()'s ring_sync(1) instead of draining
+ * the RSX on every batch when PGXP texture correction is enabled. */
+static int pgxp_on(void) { return pgxp_lite_on != 0; }
 static int ring_lite = -1;   /* the layout the ring is in now; -1: not started */
+static int vring_wait(u32 start, u32 bytes)
+{
+    u32 s0 = start >> 20, s1 = (start + (bytes ? bytes - 1 : 0)) >> 20, s;
+    for (s = s0; s <= s1 && s < 8; s++)
+        if (R.vslot_seq[s] && !wait_seq_at(R.vslot_seq[s], 1)) return 0;
+    return 1;
+}
+static void vring_mark(u32 start, u32 bytes, u32 seq)
+{
+    u32 s0 = start >> 20, s1 = (start + (bytes ? bytes - 1 : 0)) >> 20, s;
+    for (s = s0; s <= s1 && s < 8; s++) R.vslot_seq[s] = seq;
+}
 static int ring_sync(int lite)   /* 1: the ring is in this layout (drained first if it changed) */
 {
     if (lite != ring_lite) {
         if (!wait_seq(R.seq)) return 0;
-        R.vpos = 0; R.mpos = 0;
+        R.vpos = 0; R.mpos = 0; R.vcleared = 0;
+        memset(R.vslot_seq, 0, sizeof R.vslot_seq);
         ring_lite = lite;
     }
     return 1;
 }
 
 /* the core writes a batch's vertices straight into the ring (see hwr_dev.vtx_area):
-   from R.vpos to the end of the main part, at most VCAP (hwr_core.c) */
+   wait only when entering a 1 MiB slot not yet cleared in this ring pass, never on
+   a slot already being filled with disjoint vertices from the same pass */
 static hwr_vtx *rsxr_vtx_area(hwr_dev *d, int *cap)
 {
-    u32 n;
+    u32 n, end;
     (void)d;
     if (R.dead) return NULL;
     if (!pgxp_on()) return NULL;   /* kill gate: OFF = the core's own buffer, exactly like pre-lite */
     if (!ring_sync(1)) return NULL;   /* the ring layout follows the switch (see above) */
-    if (R.vpos + HWR_VAREA_MIN > HWR_VMAIN) {     /* wrap: everything already queued must finish first */
-        if (!wait_seq(R.seq)) return NULL;
-        R.vpos = 0;
+    if (R.vpos + HWR_VAREA_MIN > HWR_VMAIN) { R.vpos = 0; R.vcleared = 0; }
+    end = (((R.vpos + HWR_VAREA_MIN - 1) >> 20) + 1) << 20;
+    if (end > HWR_VMAIN) end = HWR_VMAIN;
+    if (end > R.vcleared) {
+        u32 s0 = R.vcleared >> 20, s1 = (end - 1) >> 20, s;
+        for (s = s0; s <= s1; s++)
+            if (R.vslot_seq[s] && !wait_seq_at(R.vslot_seq[s], 0)) return NULL;
+        R.vcleared = end;
     }
-    n = (HWR_VMAIN - R.vpos) / sizeof(hwr_vtx);
+    n = (end - R.vpos) / sizeof(hwr_vtx);
     *cap = n > 65536 ? 65536 : (int)n;
     return (hwr_vtx *)(R.vring + R.vpos);
 }
@@ -859,16 +885,20 @@ static hwr_vtx *rsxr_vtx_area(hwr_dev *d, int *cap)
 static void rsxr_submit_(hwr_dev *d, const hwr_op *ops, int nops, const hwr_vtx *v, int nv)
 {
     hwr_sprites_apart = cfg.sprite_texfilter != cfg.texfilter;   /* (for the next batches) */
-    u32 bytes = (u32)nv * sizeof *v, base, st = sizeof *v;
+    u32 bytes = (u32)nv * sizeof *v, vstart, base, st = sizeof *v;
     int lite = pgxp_on();
     int inplace = lite && (const u8 *)v == R.vring + R.vpos;   /* written there by the core */
     (void)d;
     if (!nops || !nv || R.dead) return;
     if (!ring_sync(lite)) return;   /* the ring layout follows the switch (see above) */
-    if (!inplace && R.vpos + bytes > (lite ? HWR_VMAIN : HWR_VRING)) {  /* wrap: everything already queued must finish first */
-        if (!wait_seq(R.seq)) return;
-        R.vpos = 0;
+    if (!inplace) {
+        if (R.vpos + bytes > (lite ? HWR_VMAIN : HWR_VRING)) { R.vpos = 0; R.vcleared = 0; }
+        if (R.vpos + bytes > R.vcleared) {
+            if (!vring_wait(R.vcleared, (R.vpos + bytes) - R.vcleared)) return;
+            R.vcleared = (((R.vpos + bytes - 1) >> 20) + 1) << 20;
+        }
     }
+    vstart = R.vpos;
     {
     u64 t0 = gpulib_prof_now();
     if (!inplace) {   /* the ring lines are claimed with dcbz first: a plain store would make the PPU
@@ -934,6 +964,8 @@ static void rsxr_submit_(hwr_dev *d, const hwr_op *ops, int nops, const hwr_vtx 
     rsxBindVertexArrayAttrib(rsx_ctx, GCM_VERTEX_ATTRIB_TEX4, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
     rsxBindVertexArrayAttrib(rsx_ctx, GCM_VERTEX_ATTRIB_TEX5, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
     R.seq++;
+    R.vring_bytes += bytes;
+    vring_mark(vstart, bytes, R.seq);
     rsxSetWriteBackendLabel(rsx_ctx, HWR_LABEL, R.seq);
     if (!R.base.full) R.snap_seq[R.slot] = R.seq;
     rsxFlushBuffer(rsx_ctx);
@@ -1306,25 +1338,38 @@ static void rsx_copy(u8 dst_loc, u32 dst_off, u32 ddep_off, u8 src_loc, u32 src_
 static void upload_part(int x, int y, int w, int h)
 {
     u16 *core = (u16 *)gpulib_get_vram();
-    u32 bytes = (u32)h * 2048, sbase;
+    u32 bytes = (u32)h * 2048, sbase, s0, s1, s;
     int row, cx0 = x & ~3, cx1 = (x + w + 3) & ~3;
     if (w <= 0 || h <= 0 || R.dead) return;
-    if (R.spos + bytes > HWR_STAGE) {          /* ring wraps: the RSX must be done with all of it */
-        if (!wait_seq(R.seq)) return;
-        R.spos = 0;
+    if (R.spos + bytes > HWR_STAGE) { R.spos = 0; R.scleared = 0; }
+    {
+        u32 end = (((R.spos + bytes - 1) >> 21) + 1) << 21;
+        if (end > HWR_STAGE) end = HWR_STAGE;
+        if (end > R.scleared) {
+            u32 c0 = R.scleared >> 21, c1 = (end - 1) >> 21;
+            for (s = c0; s <= c1 && s < 4; s++)
+                if (R.sslot_seq[s] && !wait_seq_at(R.sslot_seq[s], 2)) return;
+            R.scleared = end;
+        }
     }
     sbase = R.spos;
     R.spos = (R.spos + bytes + 127) & ~127u;
+    s0 = sbase >> 21; s1 = (sbase + bytes - 1) >> 21;
     /* rows at the same byte offsets as in VRAM, so texture and target coordinates match */
     for (row = 0; row < h; row++) {
         u8 *d = R.stg + sbase + row * 2048 + cx0 * 2;
-        swap16_copy(d, core + (y + row) * 1024 + cx0, (cx1 - cx0) * 2);
-        video_flush_cpu_writes(d, (cx1 - cx0) * 2);
+        u32 len = (u32)(cx1 - cx0) * 2;
+        u8 *p128 = (u8 *)(((uintptr_t)d + 127) & ~(uintptr_t)127);
+        u8 *e128 = (u8 *)((uintptr_t)(d + len) & ~(uintptr_t)127);
+        for (; p128 < e128; p128 += 128) __asm__ volatile("dcbz 0,%0" : : "r"(p128) : "memory");
+        swap16_copy(d, core + (y + row) * 1024 + cx0, len);
+        video_flush_cpu_writes(d, len);
     }
     /* earlier draws must be done with this area (reading or writing) */
     rsxr_snapshot(&R.base, NULL);
     rsx_copy(GCM_LOCATION_RSX, R.nat_off, R.ndep_off, GCM_LOCATION_CELL, R.stg_off + sbase, h, y, x, y, w, h, 1);
     R.seq++;
+    for (s = s0; s <= s1 && s < 4; s++) R.sslot_seq[s] = R.seq;
     rsxSetWriteBackendLabel(rsx_ctx, HWR_LABEL, R.seq);
     rsxFlushBuffer(rsx_ctx);
     mark_drawn(x, y, x + w, y + h, 0);     /* the core has the same data now */
@@ -1406,7 +1451,7 @@ static void full_vram_written(int x, int y, int w, int h)
     }
 }
 
-static void full_vram_read(int x, int y, int w, int h)
+static int full_vram_read(int x, int y, int w, int h)
 {
     u64 t0 = gpulib_prof_now();
     u16 *core = (u16 *)gpulib_get_vram();
@@ -1418,13 +1463,13 @@ static void full_vram_read(int x, int y, int w, int h)
     hwr_flush();
     nrd = 0;
     split_rect(x, y, w, h, read_collect);
-    if (!nrd) { SUBWHERE(NULL); return; }
+    if (!nrd) { SUBWHERE(NULL); return 0; }
     rsxr_snapshot(&R.base, NULL);              /* drawing done before it is copied */
     for (i = 0; i < nrd; i++)
         rsx_copy(GCM_LOCATION_CELL, R.rb_off, R.rbdep_off, GCM_LOCATION_RSX, R.nat_off, 512, 0,
                  rd[i].x, rd[i].y, rd[i].w, rd[i].h, 0);
     SUBWHERE("hwr readback: waiting for the RSX");
-    if (!drain()) { SUBWHERE(NULL); return; }
+    if (!drain()) { SUBWHERE(NULL); return 1; }
     SUBWHERE("hwr readback: converting");
     up = gpulib_pending_write(&ux, &uy, &uw, &uh);
     for (i = 0; i < nrd; i++) {
@@ -1451,6 +1496,7 @@ static void full_vram_read(int x, int y, int w, int h)
     }
     SUBWHERE(NULL);
     R.sync_ticks += gpulib_prof_now() - t0;
+    return 1;
 }
 
 /* The game reads VRAM back (GP0 C0h, or a copy the core does itself). What it
@@ -1459,15 +1505,12 @@ static void full_vram_read(int x, int y, int w, int h)
    bit 15 = 0 (the X-Files builds its cursor from such pixels: wrong colours), and
    the pass that copies them onto themselves with bit 15 (op_bit15 2) is not
    reliable (its start-up test passed and failed on the same console; used, it
-   striped the X-Files' menus). So from the first read on, the software renderer
-   draws too, as with the VRAM check, and reads come from its exact copy; the RSX
-   still draws the picture. That costs the software renderer's CPU time (Soul
-   Reaver, which reads once while loading: 80% speed), so it starts only once a
-   game reads in 3 frames within 5 s (until then reads come from the RSX, as before)
-   and ends after 10 s without reads. */
-#define SHADOW_READ_FRAMES 3
-#define SHADOW_WINDOW 300
-#define SHADOW_IDLE 600
+   striped the X-Files' menus). So once a game continuously reads RSX-drawn
+   regions (X-Files), the software renderer draws too as a reference; occasional
+   reads or reads of areas the RSX never drew stay on the fast RSX path. */
+#define SHADOW_READ_FRAMES 48
+#define SHADOW_WINDOW 60
+#define SHADOW_IDLE 30
 static int cmd_check(const uint32_t *list, const uint32_t *end);
 static int cmd_timed(const uint32_t *list, const uint32_t *end);
 static int full_vram_copy(int sx, int sy, int dx, int dy, int w, int h, int msb);
@@ -1475,11 +1518,11 @@ extern int gpulib_read_by_cpu;   /* plugins/gpulib/gpu.c */
 static void cpu_vram_read(int x, int y, int w, int h)
 {
     unsigned f = R.pframes;
+    int synced;
     if (R.check || R.shadow) { if (gpulib_read_by_cpu) R.read_last = f; return; }   /* the core's VRAM is exact */
-    full_vram_read(x, y, w, h);
-    /* only the game's own reads count: copies the core does itself and savestates
-       only need the RSX's pixels (as before build 114) */
-    if (!gpulib_read_by_cpu) return;
+    synced = full_vram_read(x, y, w, h);
+    /* only count real RSX readbacks triggered by the game's CPU */
+    if (!gpulib_read_by_cpu || !synced) return;
     R.cpu_read = 1;
     if (R.read_n && f == R.read_last) return;               /* this frame is counted */
     if (!R.read_n || f - R.read_win > SHADOW_WINDOW) { R.read_win = f; R.read_n = 0; }
@@ -1492,7 +1535,7 @@ static void cpu_vram_read(int x, int y, int w, int h)
     logf_("hwr: the game reads VRAM back often: the software renderer draws too (exact reads)\n");
 }
 
-/* 10 s without reads: the RSX alone again (it drew everything meanwhile too) */
+/* ~0.5 s without reads: the RSX alone again (it drew everything meanwhile too) */
 static void shadow_idle_check(void)
 {
     if (!R.shadow || R.pframes - R.read_last < SHADOW_IDLE) return;
@@ -1953,6 +1996,11 @@ static void start(void)
     R.base.snapshot = rsxr_snapshot; R.base.submit = rsxr_submit; R.base.present = rsxr_present;
     R.base.vtx_area = rsxr_vtx_area;
     R.cpu_waits = R.syncs_in = R.syncs_out = 0; R.sync_ticks = 0; gpu_copies = 0;
+    memset(R.w_site, 0, sizeof R.w_site); R.vring_bytes = 0;
+    memset(R.vslot_seq, 0, sizeof R.vslot_seq);
+    memset(R.sslot_seq, 0, sizeof R.sslot_seq);
+    R.vcleared = 0; R.scleared = 0;
+    ring_lite = -1;
     R.fb_syncs = 0;
     R.mask_used = R.mask_resync = R.base.mask_stencil = 0;
     R.cpu_read = 0; R.shadow = 0; R.read_n = 0;
@@ -2079,6 +2127,8 @@ static void log_stats(void)
               "upscaled pass %.2f, native pass %.2f), waiting for the RSX %.2f, frame end %.2f\n",
               R.t_cmd * k / n, R.t_submit * k / n, R.t_copy * k / n, R.t_up * k / n, R.t_nat * k / n,
               R.t_wait * k / n, R.t_present * k / n);
+        logf_("hwr: RSX ring %.1f KiB/frame, cpu-waits by site (varea %u, submit %u, upload %u, drain %u)\n",
+              (double)R.vring_bytes / (1024.0 * n), R.w_site[0], R.w_site[1], R.w_site[2], R.w_site[3]);
         {   /* polygons: the sampled ticks x8 estimate all of them */
             double k8 = k * 8;
             logf_("hwr: polygons per frame %.0f, ms per frame: all %.2f (reading %.2f, sample shift %.2f, set-up and submits %.2f, vertices out %.2f)\n",
@@ -2087,6 +2137,7 @@ static void log_stats(void)
         last_frames = hwr_stats.frames;
     }
     R.t_cmd = R.t_submit = R.t_copy = R.t_wait = R.t_present = R.t_up = R.t_nat = 0;
+    R.vring_bytes = 0;
     hwr_poly_t_all = hwr_poly_t_parse = hwr_poly_t_shift = hwr_poly_t_setup = hwr_poly_t_emit = 0; hwr_poly_n = 0;
 }
 

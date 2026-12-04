@@ -32,11 +32,13 @@ static unsigned int pgxp_vsyncs, pgxp_disp = ~0u;
 
 static uint32_t pgxp_seq;           /* vertices projected so far */
 static uint32_t pgxp_frame_seq[8];  /* pgxp_seq when each of the last game frames began */
+static uint64_t pgxp_tab_now[1u << (PGXP_SETS_BITS - 6)];   /* L1-hot per-frame bucket presence for weld() */
 
 static void next_frame(void)
 {
 	pgxp_lite_frame++;
 	pgxp_frame_seq[pgxp_lite_frame & 7] = pgxp_seq;
+	memset(pgxp_tab_now, 0, sizeof(pgxp_tab_now));
 }
 
 static uint32_t pgxp_vsync_seq[2];  /* pgxp_seq at the last two screen refreshes */
@@ -128,13 +130,16 @@ static int weld(uint32_t sxy, float fsx, float fsy, float *dx, float *dy, float 
 		for (ox = 0; ox <= 1; ox++) {
 			int nx = sx + ox * xs, ny = sy + oy * ys, i, k;
 			uint32_t key;
+			uint32_t b;
 			const struct pgxp_ent *set;
 			float nxf, nyf;             /* nx, ny as floats, without a conversion */
 			if ((!ox && !oy) || (ox && !xs) || (oy && !ys)) continue;
 			nxf = fsx + (ox ? (xs > 0 ? 1.f : -1.f) : 0.f);
 			nyf = fsy + (oy ? (ys > 0 ? 1.f : -1.f) : 0.f);
 			key = (uint32_t)(uint16_t)nx | ((uint32_t)(uint16_t)ny << 16);
-			set = pgxp_set(key);
+			b = (key * 2654435761u) >> (32 - PGXP_SETS_BITS);
+			if (!((pgxp_tab_now[b >> 6] >> (b & 63)) & 1ull)) continue;
+			set = pgxp_tab[b];
 			for (i = 0; i < PGXP_WAYS; i++) {
 				const struct pgxp_ent *e = &set[i];
 				if (!e->n || e->key != key || e->frame != now) continue;
@@ -162,11 +167,28 @@ static int weld(uint32_t sxy, float fsx, float fsy, float *dx, float *dy, float 
 
 static void store_do_(uint32_t sxy, float dx, float dy, float z, float fsx, float fsy, int32_t idx, int32_t idy)
 {
-	struct pgxp_ent *set = pgxp_set(sxy), *e = NULL;
+	uint32_t b = (sxy * 2654435761u) >> (32 - PGXP_SETS_BITS);
+	struct pgxp_ent *set = pgxp_tab[b], *e = NULL;
 	uint16_t now = (uint16_t)(pgxp_lite_frame + 1);
 	struct pgxp_cand c;
 	int i;
 	pgxp_lite_stores++;
+	for (i = 0; i < PGXP_WAYS; i++)
+		if (set[i].n && set[i].key == sxy) { e = &set[i]; break; }
+	/* Shared vertices projected multiple times per refresh already hold their welded
+	   place in pgxp_tab: reuse it before probing neighbouring buckets with weld(). */
+	if (e && e->frame == now) {
+		for (i = 0; i < (int)e->n; i++) {
+			float d = e->c[i].z - z;
+			if (d < z * 0.03f && d > -z * 0.03f && (int32_t)(e->c[i].seq - pgxp_vsync_seq[1]) > 0) {
+				c.dx = i16f(e->c[i].dx); c.dy = i16f(e->c[i].dy); c.z = e->c[i].z; c.seq = ++pgxp_seq;
+				e->c[i].seq = c.seq;
+				pgxp_fifo[0] = pgxp_fifo[1]; pgxp_fifo[1] = pgxp_fifo[2];
+				pgxp_fifo[2].sxy = sxy; pgxp_fifo[2].c = c; pgxp_fifo[2].idx = e->c[i].dx; pgxp_fifo[2].idy = e->c[i].dy;
+				return;
+			}
+		}
+	}
 	if (z > 0.f && (dx > 0.25f || dx < -0.25f || dy > 0.25f || dy < -0.25f)
 	    && weld(sxy, fsx, fsy, &dx, &dy, &z, now)) {
 		idx = (int32_t)(dx * 8192.f); idy = (int32_t)(dy * 8192.f);   /* (rare) */
@@ -174,8 +196,6 @@ static void store_do_(uint32_t sxy, float dx, float dy, float z, float fsx, floa
 	c.dx = dx; c.dy = dy; c.z = z; c.seq = ++pgxp_seq;
 	pgxp_fifo[0] = pgxp_fifo[1]; pgxp_fifo[1] = pgxp_fifo[2];
 	pgxp_fifo[2].sxy = sxy; pgxp_fifo[2].c = c; pgxp_fifo[2].idx = idx; pgxp_fifo[2].idy = idy;
-	for (i = 0; i < PGXP_WAYS; i++)
-		if (set[i].n && set[i].key == sxy) { e = &set[i]; break; }
 	if (e && e->frame == now) {
 		/* the same word twice in a frame at about the same depth: the same point
 		   (a vertex projected again for another polygon, or a joint that two body
@@ -205,6 +225,7 @@ static void store_do_(uint32_t sxy, float dx, float dy, float z, float fsx, floa
 	}
 	e->key = sxy;
 	e->frame = now;
+	pgxp_tab_now[b >> 6] |= 1ull << (b & 63);
 	ce_put(&e->c[0], idx, idy, z, c.seq);
 	e->n = 1;
 }
@@ -265,7 +286,7 @@ static void swc2_do(uint32_t p, uint32_t val)
 	int k;
 	for (k = 2; k >= 0; k--)            /* the newest first */
 		if (pgxp_fifo[k].sxy == val) break;
-	if (k < 0) { e->seq = 0; return; }   /* not a projected vertex (set by the game) */
+	if (k < 0) { if (e->seq) e->seq = 0; return; }   /* not a projected vertex (set by the game) */
 	e->val = val;
 	e->dx = (int16_t)pgxp_fifo[k].idx;
 	e->dy = (int16_t)pgxp_fifo[k].idy;
@@ -286,7 +307,7 @@ static void swc2_do(uint32_t p, uint32_t val)
    table line for memory: 1.3 ms per frame in Tekken 3, 4 ms in Gran Turismo 2
    on the PS3. Everything queued is done before anything reads the tables and
    before a frame or refresh begins, so the results are the same. */
-#define PQ_LEN   64
+#define PQ_LEN   128
 #define PQ_CHUNK 16
 struct pq_ev {                       /* one cache line */
 	union { int64_t i; double d; } v[8];   /* a projection: x, y, z, h, ofx, ofy, sx, sy */
@@ -312,21 +333,32 @@ static inline double pq_cvt(const volatile double *bits)   /* the 8-byte integer
 
 static void pq_prepare(struct pq_ev *ev)
 {
-	float dx, dy;
 	if (ev->kind == PQ_SWC2) {
 		__builtin_prefetch(&pgxp_atab[(ev->a & 0x1ffffc) >> 2], 1);
 		return;
 	}
 	if (ev->kind == PQ_PROJ) {
-		double x = PQ_CVT(ev, 0), y = PQ_CVT(ev, 1), z = PQ_CVT(ev, 2), hd = PQ_CVT(ev, 3);
-		double ofx = PQ_CVT(ev, 4), ofy = PQ_CVT(ev, 5), fsx = PQ_CVT(ev, 6), fsy = PQ_CVT(ev, 7);
-		double px = 0.0, py = 0.0, k;
+		double fsx = PQ_CVT(ev, 6), fsy = PQ_CVT(ev, 7);
 		ev->fsx = (float)fsx; ev->fsy = (float)fsy;
-		if (z < 4096.0) {           /* behind the camera: x, y, z are 4096 times camera units */
+		if (ev->v[2].i < 4096) {   /* behind the camera: x, y, z are 4096 times camera units */
 			ev->dx = ev->dy = ev->z = 0.f;
+			ev->idx = ev->idy = 0;
 		} else {
+			double z = PQ_CVT(ev, 2), px = 0.0, py = 0.0;
 			if (ev->b & 1) {
+				double x = PQ_CVT(ev, 0), y = PQ_CVT(ev, 1), hd = PQ_CVT(ev, 3);
+				double ofx = PQ_CVT(ev, 4), ofy = PQ_CVT(ev, 5), k;
+#if defined(__powerpc64__) || defined(__PPU__)
+				float yf;
+				double rcp;
+				__asm__("fres %0,%1" : "=f"(yf) : "f"((float)z));
+				rcp = yf;
+				rcp = rcp * (2.0 - z * rcp);
+				rcp = rcp * (2.0 - z * rcp);
+				k = hd * rcp;
+#else
 				k = hd / z;
+#endif
 				if (ev->b & 2)      /* widescreen: X at 3/4 from the centre, as the GTE (gte_widescreen) */
 					px = ofx * (1.0 / 65536.0) + x * k * 0.75 - fsx;
 				else
@@ -336,21 +368,13 @@ static void pq_prepare(struct pq_ev *ev)
 					px = py = 0.0;      /* clamped: where the PS1 draws it */
 			}
 			ev->dx = (float)px; ev->dy = (float)py; ev->z = (float)(z * (1.0 / 4096.0));
+			ev->idx = (int32_t)(px * 8192.0); ev->idy = (int32_t)(py * 8192.0);
 		}
 	} else {                        /* (not used by the GTE hook) */
 		ev->fsx = (float)(int16_t)ev->a; ev->fsy = (float)(int16_t)(ev->a >> 16);
+		ev->idx = (int32_t)(ev->dx * 8192.f); ev->idy = (int32_t)(ev->dy * 8192.f);
 	}
-	dx = ev->dx; dy = ev->dy;
-	ev->idx = (int32_t)(dx * 8192.f); ev->idy = (int32_t)(dy * 8192.f);
 	__builtin_prefetch(pgxp_set(ev->a), 1);
-	if (ev->z > 0.f && (dx > 0.25f || dx < -0.25f || dy > 0.25f || dy < -0.25f)) {
-		/* the neighbouring pixels' entries weld() will look at */
-		int sx = (int16_t)ev->a, sy = (int16_t)(ev->a >> 16);
-		int xs = dx > 0.25f ? 1 : dx < -0.25f ? -1 : 0, ys = dy > 0.25f ? 1 : dy < -0.25f ? -1 : 0;
-		if (xs) __builtin_prefetch(pgxp_set((uint32_t)(uint16_t)(sx + xs) | ((uint32_t)(uint16_t)sy << 16)));
-		if (ys) __builtin_prefetch(pgxp_set((uint32_t)(uint16_t)sx | ((uint32_t)(uint16_t)(sy + ys) << 16)));
-		if (xs && ys) __builtin_prefetch(pgxp_set((uint32_t)(uint16_t)(sx + xs) | ((uint32_t)(uint16_t)(sy + ys) << 16)));
-	}
 }
 
 static void pq_flush(void)
@@ -457,6 +481,7 @@ void pgxp_lite_prefetch(const uint32_t *const *ptr, const uint32_t *words, int n
 void pgxp_lite_invalidate(void)
 {
 	memset(pgxp_tab, 0, sizeof(pgxp_tab));
+	memset(pgxp_tab_now, 0, sizeof(pgxp_tab_now));
 	if (pgxp_atab) memset(pgxp_atab, 0, (0x200000 / 4) * sizeof(*pgxp_atab));
 	memset(pgxp_fifo, 0, sizeof(pgxp_fifo));
 	pq_n = 0;
@@ -525,10 +550,22 @@ int pgxp_lite_nclip(int sx0, int sy0, int sx1, int sy1, int sx2, int sy2, int64_
 	const int sy[3] = { sy0, sy1, sy2 };
 	float dx[3], dy[3];
 	double e1x, e1y, e2x, e2y, d, ad;
-	int64_t idet;
+	int64_t ax, ay, bx, by, idet, bound;
 	int i, guessed = 0;
 	uint32_t w[3];
 	if (!pgxp_cull_track) return 0;
+	/* With |dx|, |dy| < 2, |d - idet| <= 4*(|ax|+|ay|+|bx|+|by|) + 32;
+	   outside that band the precise determinant cannot flip sign or vanish,
+	   so integer winding matches and pq[] can stay batched. */
+	ax = (int64_t)sx1 - sx0; ay = (int64_t)sy1 - sy0;
+	bx = (int64_t)sx2 - sx0; by = (int64_t)sy2 - sy0;
+	idet = ax * by - ay * bx;
+	bound = 4 * ((ax < 0 ? -ax : ax) + (ay < 0 ? -ay : ay) +
+	             (bx < 0 ? -bx : bx) + (by < 0 ? -by : by)) + 32;
+	if (idet > bound || idet < -bound) {
+		pgxp_nclip_total++;
+		return 0;
+	}
 	if (pq_n) pq_flush();
 	for (i = 0; i < 3; i++)
 		w[i] = pgxp_pack_sxy(sx[i], sy[i]);

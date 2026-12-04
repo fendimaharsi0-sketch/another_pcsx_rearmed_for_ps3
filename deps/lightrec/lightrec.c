@@ -503,6 +503,50 @@ static void lightrec_rw_cb(struct lightrec_state *state, u32 arg)
 	LR_DBG_LEAVE();
 }
 
+static void lightrec_swc2_cb(struct lightrec_state *state, u32 arg)
+{
+	union code op = (union code) arg;
+	u32 addr = kunseg(state->regs.gpr[op.i.rs] + (s16) op.i.imm);
+	u32 ram = addr & 0x1fffffff;
+
+	if (likely(ram < RAM_SIZE)) {
+		u32 reg = op.i.rt == 15 ? 14 : op.i.rt;
+		u32 data = state->regs.cp2d[reg];
+
+		*(u32 *)(state->maps[PSX_MAP_KERNEL_USER_RAM].address + ram) = HTOLE32(data);
+
+		if (!(state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY) &&
+		    unlikely(lut_read(state, lut_offset(ram & ~3u))))
+			lut_write(state, lut_offset(ram & ~3u), NULL);
+
+		if (likely(lightrec_swc2_hook != NULL))
+			lightrec_swc2_hook(ram, data);
+		return;
+	}
+
+	lightrec_rw_helper(state, op, NULL, NULL, 0);
+}
+
+static void lightrec_swc2_noinv_cb(struct lightrec_state *state, u32 arg)
+{
+	union code op = (union code) arg;
+	u32 addr = kunseg(state->regs.gpr[op.i.rs] + (s16) op.i.imm);
+	u32 ram = addr & 0x1fffffff;
+
+	if (likely(ram < RAM_SIZE)) {
+		u32 reg = op.i.rt == 15 ? 14 : op.i.rt;
+		u32 data = state->regs.cp2d[reg];
+
+		*(u32 *)(state->maps[PSX_MAP_KERNEL_USER_RAM].address + ram) = HTOLE32(data);
+
+		if (likely(lightrec_swc2_hook != NULL))
+			lightrec_swc2_hook(ram, data);
+		return;
+	}
+
+	lightrec_rw_helper(state, op, NULL, NULL, 0);
+}
+
 static void lightrec_rw_generic_cb_(struct lightrec_state *state, u32 arg);
 
 static void lightrec_rw_generic_cb(struct lightrec_state *state, u32 arg)
@@ -1159,8 +1203,11 @@ static void * lightrec_emit_code(struct lightrec_state *state,
 	return code;
 }
 
-static struct block * generate_wrapper(struct lightrec_state *state)
+static struct block * generate_wrapper(struct lightrec_state *state,
+				       int mode)
 {
+	const bool with_cycle = mode == 1;
+	const bool cp_direct = mode == 2;
 	struct block *block;
 	jit_state_t *_jit;
 	unsigned int i;
@@ -1174,40 +1221,51 @@ static struct block * generate_wrapper(struct lightrec_state *state)
 	if (!_jit)
 		goto err_free_block;
 
-	jit_name("RW wrapper");
+	jit_name(cp_direct ? "CP wrapper" : with_cycle ? "RW wrapper" : "RW nocycle wrapper");
 	jit_note(__FILE__, __LINE__);
 
 	/* Wrapper entry point */
 	jit_prolog();
 
-	sp = jit_allocai(NUM_TEMPS * sizeof(void *));
+	sp = jit_allocai((NUM_TEMPS + (with_cycle ? 0 : 1)) * sizeof(void *));
 
 	/* Save all temporaries on stack */
 	for (i = 0; i < NUM_TEMPS; i++)
 		jit_stxi(sp + i * sizeof(void *), JIT_FP, JIT_R(i + FIRST_TEMP));
+	if (!with_cycle)
+		jit_stxi(sp + NUM_TEMPS * sizeof(void *), JIT_FP, LIGHTREC_REG_CYCLE);
 
 	jit_getarg(JIT_R1, jit_arg());
 	jit_getarg(JIT_R2, jit_arg());
 
+	if (cp_direct)
+		jit_addi(JIT_R0, LIGHTREC_REG_STATE, lightrec_offset(regs.cp2d));
+
 	jit_prepare();
-	jit_pushargr(LIGHTREC_REG_STATE);
+	jit_pushargr(cp_direct ? JIT_R0 : LIGHTREC_REG_STATE);
 	jit_pushargr(JIT_R2);
 
-	jit_ldxi_ui(JIT_R2, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
+	if (with_cycle) {
+		jit_ldxi_ui(JIT_R2, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
 
-	/* state->current_cycle = state->target_cycle - delta; */
-	jit_subr(LIGHTREC_REG_CYCLE, JIT_R2, LIGHTREC_REG_CYCLE);
-	jit_stxi_i(lightrec_offset(current_cycle), LIGHTREC_REG_STATE, LIGHTREC_REG_CYCLE);
+		/* state->current_cycle = state->target_cycle - delta; */
+		jit_subr(LIGHTREC_REG_CYCLE, JIT_R2, LIGHTREC_REG_CYCLE);
+		jit_stxi_i(lightrec_offset(current_cycle), LIGHTREC_REG_STATE, LIGHTREC_REG_CYCLE);
+	}
 
 	/* Call the wrapper function */
 	jit_finishr(JIT_R1);
 
-	/* delta = state->target_cycle - state->current_cycle */;
-	jit_ldxi_ui(LIGHTREC_REG_CYCLE, LIGHTREC_REG_STATE, lightrec_offset(current_cycle));
-	jit_ldxi_ui(JIT_R1, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
-	jit_subr(LIGHTREC_REG_CYCLE, JIT_R1, LIGHTREC_REG_CYCLE);
+	if (with_cycle) {
+		/* delta = state->target_cycle - state->current_cycle */;
+		jit_ldxi_ui(LIGHTREC_REG_CYCLE, LIGHTREC_REG_STATE, lightrec_offset(current_cycle));
+		jit_ldxi_ui(JIT_R1, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
+		jit_subr(LIGHTREC_REG_CYCLE, JIT_R1, LIGHTREC_REG_CYCLE);
+	}
 
 	/* Restore temporaries from stack */
+	if (!with_cycle)
+		jit_ldxi(LIGHTREC_REG_CYCLE, JIT_FP, sp + NUM_TEMPS * sizeof(void *));
 	for (i = 0; i < NUM_TEMPS; i++)
 		jit_ldxi(JIT_R(i + FIRST_TEMP), JIT_FP, sp + i * sizeof(void *));
 
@@ -1224,7 +1282,12 @@ static struct block * generate_wrapper(struct lightrec_state *state)
 	if (!block->function)
 		goto err_free_jit;
 
-	state->c_wrapper = block->function;
+	if (cp_direct)
+		state->c_wrapper_cp = block->function;
+	else if (with_cycle)
+		state->c_wrapper = block->function;
+	else
+		state->c_wrapper_nocycle = block->function;
 
 	if (ENABLE_DISASSEMBLER) {
 		pr_debug("Wrapper block:\n");
@@ -2300,15 +2363,25 @@ struct lightrec_state * lightrec_init(char *argv0,
 	if (!state->dispatcher)
 		goto err_free_reaper;
 
-	state->c_wrapper_block = generate_wrapper(state);
+	state->c_wrapper_block = generate_wrapper(state, 1);
 	if (!state->c_wrapper_block)
 		goto err_free_dispatcher;
+
+	state->c_wrapper_nocycle_block = generate_wrapper(state, 0);
+	if (!state->c_wrapper_nocycle_block)
+		goto err_free_c_wrapper;
+
+	state->c_wrapper_cp_block = generate_wrapper(state, 2);
+	if (!state->c_wrapper_cp_block)
+		goto err_free_c_wrapper_nocycle;
 
 	state->c_wrappers[C_WRAPPER_RW] = lightrec_rw_cb;
 	state->c_wrappers[C_WRAPPER_RW_GENERIC] = lightrec_rw_generic_cb;
 	state->c_wrappers[C_WRAPPER_MFC] = lightrec_mfc_cb;
 	state->c_wrappers[C_WRAPPER_MTC] = lightrec_mtc_cb;
 	state->c_wrappers[C_WRAPPER_CP] = lightrec_cp_cb;
+	state->c_wrappers[C_WRAPPER_SWC2] = lightrec_swc2_cb;
+	state->c_wrappers[C_WRAPPER_SWC2_NOINV] = lightrec_swc2_noinv_cb;
 
 	map = &maps[PSX_MAP_BIOS];
 	state->offset_bios = (uintptr_t)map->address - map->pc;
@@ -2342,6 +2415,10 @@ struct lightrec_state * lightrec_init(char *argv0,
 
 	return state;
 
+err_free_c_wrapper_nocycle:
+	lightrec_free_block(state, state->c_wrapper_nocycle_block);
+err_free_c_wrapper:
+	lightrec_free_block(state, state->c_wrapper_block);
 err_free_dispatcher:
 	lightrec_free_block(state, state->dispatcher);
 err_free_reaper:
@@ -2374,6 +2451,8 @@ void lightrec_destroy(struct lightrec_state *state)
 	lightrec_free_block_cache(state->block_cache);
 	lightrec_free_block(state, state->dispatcher);
 	lightrec_free_block(state, state->c_wrapper_block);
+	lightrec_free_block(state, state->c_wrapper_nocycle_block);
+	lightrec_free_block(state, state->c_wrapper_cp_block);
 
 	if (ENABLE_THREADED_COMPILER) {
 		lightrec_free_recompiler(state->rec);
