@@ -2274,7 +2274,7 @@ void hooks_game_stopping(void)
     if (spr_active()) spr_stop();
     else stop();
     spr_shutdown();
-    spu_mdec_shutdown();          /* its workers hold 5 of the 6 SPUs otherwise */
+    spu_mdec_shutdown();          /* its workers hold up to 6 SPUs otherwise */
 }
 
 void hooks_apply_gpu_settings(void)
@@ -2285,8 +2285,8 @@ void hooks_apply_gpu_settings(void)
     if (spr_active() && !cfg_spu_on()) spr_stop();
     if (!spr_active() && cfg_spu_on()) {
         if (R.on) stop();
-        /* mdec keeps 2 while it runs; more than that has to be given up first
-           (spu_budget settles the exact split again right after this) */
+        /* mdec keeps 2 while it runs with spu_poly (and up to 6 otherwise);
+           more than 2 has to be given up first before spu_poly starts */
         if (spu_mdec_active() && spu_mdec_nspu() > 2) spu_mdec_shutdown();
         /* not ready: clear the failure/one-shot state and rebuild, so a worker
            that failed under the previous renderer does not block the new one */
