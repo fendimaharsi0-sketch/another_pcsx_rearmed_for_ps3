@@ -964,6 +964,7 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
                               float u0, float v0, float u1, float v1, int swap_rb, int dither)
 {
     float x0, y0, x1, y1;
+    float raw_vspan = v1 - v0;
     int fxaa = cfg.filter == FILTER_FXAA && !quick, linear = cfg.filter != FILTER_SHARP, d = dither ? 2 : 0;
     /* Colour correction runs on the final pass, while any slider is non-zero:
        a picture filter that needs its own program (post.fcg, sharp bilinear)
@@ -1030,9 +1031,19 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
                    cfg.filter == FILTER_DEDITHER ? POST_DEDITHER : cfg.filter == FILTER_SHARPEN ? POST_SHARPEN : 0;
         if (post && !quick) {
             /* PS1 pixels per texture unit: the RSX renderer's picture (video_set_dither),
-               or the software renderer's frame itself; sharpen works on texels */
+               or the software renderer's frame itself; sharpen works on texels.
+               For CRT / Scanlines, keep scanline density consistent across SPU 1.5x/2x
+               and 480i/512i interlaced inputs (bilinear taps blend 2-line pairs). */
             float nw = loc == GCM_LOCATION_RSX ? dith_nw : (float)tw, nh = loc == GCM_LOCATION_RSX ? dith_nh : (float)th;
-            if (post == POST_SHARPEN) { nw = (float)tw; nh = (float)th; }
+            if (post != POST_SHARPEN) {
+                float pic_h = raw_vspan * nh;
+                if (loc == GCM_LOCATION_CELL && cfg_spu_hr() == 2 && pic_h > 288.f && pic_h <= 420.f) {
+                    nw *= (2.f / 3.f); nh *= (2.f / 3.f); pic_h *= (2.f / 3.f);
+                }
+                if (post <= POST_SCANLINES) {
+                    while (pic_h > 288.f) { nh *= 0.5f; pic_h *= 0.5f; }
+                }
+            } else { nw = (float)tw; nh = (float)th; }
             if (cc) {
                 unsigned sw = (unsigned)(x1 - x0 + 0.5f), sh = (unsigned)(y1 - y0 + 0.5f);
                 if (sw && sh && sw <= FX_W && sh <= FX_H && fx_alloc()) {
