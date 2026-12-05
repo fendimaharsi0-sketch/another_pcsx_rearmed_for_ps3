@@ -53,7 +53,7 @@ extern void (*mdec_stream_hook)(const unsigned short *rl, const unsigned short *
 extern int (*mdec_decode_hook)(const unsigned short **rl, unsigned char *image, int n,
                                int rgb24, int stp, int bw, const int *iq_y, const int *iq_uv);
 
-#define MAXSPU   5
+#define MAXSPU   6
 #define MAXJOB   (2 * MAXSPU)
 #define MAXMB    1536             /* macroblocks per stream (640x480 = 1200) */
 
@@ -297,11 +297,11 @@ int spu_mdec_nspu(void) { return want_nspu; }
 
 static int alloc_buffers(void)
 {
-    M.jobs = (mdec_job *)memalign(128, MAXJOB * sizeof(mdec_job));
-    M.done = (volatile uint32_t *)memalign(128, MAXJOB * 128);
-    M.stage = (unsigned char *)memalign(128, (size_t)MAXMB * 768);
-    M.ajobs = (aa_job *)memalign(128, MAXSPU * sizeof(aa_job));
-    M.adone = (volatile uint32_t *)memalign(128, MAXSPU * 128);
+    if (!M.jobs)  M.jobs  = (mdec_job *)memalign(128, MAXJOB * sizeof(mdec_job));
+    if (!M.done)  M.done  = (volatile uint32_t *)memalign(128, MAXJOB * 128);
+    if (!M.stage) M.stage = (unsigned char *)memalign(128, (size_t)MAXMB * 768);
+    if (!M.ajobs) M.ajobs = (aa_job *)memalign(128, MAXSPU * sizeof(aa_job));
+    if (!M.adone) M.adone = (volatile uint32_t *)memalign(128, MAXSPU * 128);
     if (!M.jobs || !M.done || !M.stage || !M.ajobs || !M.adone) return 0;
     memset((void *)M.done, 0, MAXJOB * 128);
     memset((void *)M.adone, 0, MAXSPU * 128);
@@ -368,13 +368,16 @@ void spu_mdec_shutdown(void)
     if (!M.on) return;
     mdec_stream_hook = 0; mdec_decode_hook = 0;
     if (!M.dead) {
+        uint64_t t0 = now(), lim = tb_freq() / 4;
         if (M.njob) wait_all();
+        for (i = 0; i < M.aband; i++)
+            while ((M.adone[i * 32] & 0x7fffffffu) != M.aseq && now() - t0 < lim) ;
         for (i = 0; i < M.nspu; i++) sysSpuThreadWriteMb(M.thr[i], 0);
         sysSpuThreadGroupJoin(M.grp, &cause, &status);
     } else sysSpuThreadGroupTerminate(M.grp, 0);
     sysSpuThreadGroupDestroy(M.grp);
     sysSpuImageClose(&M.img);
-    M.on = 0;
+    M.on = 0; M.nspu = 0; M.aband = 0; M.nmb = M.njob = 0; want_nspu = 0;
     init_tried = 0;                /* the SPU budget may have changed: allow a new attempt */
 }
 #endif

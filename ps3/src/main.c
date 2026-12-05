@@ -836,37 +836,73 @@ const char *game_state_info(int slot, char *out, size_t n)
 
 void game_reset(void) { retro_reset(); }
 int game_dump_vram(void) { return hooks_dump_vram(game_name[0] ? game_name : "unknown"); }
-/* the SPU workers serve FMV decoding and the SPU smoothing filter. The SPU
-   polygon renderer needs 4 of the 6 SPUs while it runs, so this settles for 2. */
-/* The 6 SPUs are shared. The FMV decoder (and the SPU smoothing filter) need 2
-   of them; the polygon renderer takes everything that is left, so it runs with
-   6 while no video is playing and gives 2 back while one is. Called when the
-   FMV state changes, at game start, on a settings change and after a save/load:
-   it only rebuilds a group when the count really differs. */
+/* The 6 SPUs are shared. Under the SPU polygon renderer, FMV decoding and SPU
+   smoothing settle for 2 SPUs while the polygon renderer takes the other 4 (or
+   all 6 when neither is active). Under the RSX or PPU software renderers the
+   polygon renderer is off, so smoothing and FMV decoding take all 6 SPUs
+   instead of leaving 4-6 SPUs idle. Called when the FMV state changes, at game
+   start, on a settings change and after a save/load; only rebuilds a group when
+   the worker count really differs. */
 static void spu_budget(void)
 {
+    int spu_on = cfg_spu_on();
     int mdec_up = (cfg.filter == FILTER_FXAA_SPU) ||
                   (cfg.spu_mdec && fmv.active && !fmv.skipping);
-    int want = spr_max_spu() - (mdec_up ? 2 : 0);
-    int before = spr_spu_count();
+    int want_mdec = mdec_up ? (spu_on ? 2 : spr_max_spu()) : 0;
+    int want_poly = spu_on ? (spr_max_spu() - want_mdec) : 0;
+    int before_poly = spr_spu_count();
+    int before_mdec = spu_mdec_active() ? spu_mdec_nspu() : 0;
+    int after_mdec;
 
-    if (mdec_up) {
-        /* shrink the renderer first, so the FMV workers can be created */
-        if (spr_active() && spr_spu_count() > want) { spr_stop(); spr_set_workers(want); spr_start(); }
-        else if (!spr_active()) spr_set_workers(want);
+    if (!spu_on) {
+        /* RSX / PPU software: polygon renderer needs 0 SPUs; give all to mdec/AA */
+        if (spr_spu_count() > 0) {
+            if (spr_active()) spr_stop();
+            spr_shutdown();
+        }
+        if (!mdec_up) {
+            spu_mdec_enable(0);
+            if (spu_mdec_active()) spu_mdec_shutdown();
+        } else {
+            if (spu_mdec_active() && spu_mdec_nspu() != want_mdec) {
+                spu_mdec_enable(0);
+                spu_mdec_shutdown();
+            }
+            if (!spu_mdec_active()) {
+                if (!spu_mdec_init(want_mdec))
+                    logf_("spu mdec: the FMV workers did not start, the video decodes on the PPU\n");
+            }
+            spu_mdec_enable(cfg.spu_mdec);
+        }
+    } else if (mdec_up) {
+        /* shrink oversized mdec or poly first before growing the other side */
+        if (spu_mdec_active() && spu_mdec_nspu() != want_mdec) {
+            spu_mdec_enable(0);
+            spu_mdec_shutdown();
+        }
+        if (spr_active() && spr_spu_count() > want_poly) { spr_stop(); spr_set_workers(want_poly); spr_start(); }
+        else if (!spr_active()) spr_set_workers(want_poly);
         if (!spu_mdec_active()) {
-            if (!spu_mdec_init(2)) logf_("spu mdec: the FMV workers did not start, the video decodes on the PPU\n");
+            if (!spu_mdec_init(want_mdec))
+                logf_("spu mdec: the FMV workers did not start, the video decodes on the PPU\n");
         }
         spu_mdec_enable(cfg.spu_mdec);
     } else {
         spu_mdec_enable(0);
         if (spu_mdec_active()) spu_mdec_shutdown();
-        if (spr_active() && spr_spu_count() != want) { spr_stop(); spr_set_workers(want); spr_start(); }
-        else if (!spr_active()) spr_set_workers(want);
+        if (spr_active() && spr_spu_count() != want_poly) { spr_stop(); spr_set_workers(want_poly); spr_start(); }
+        else if (!spr_active()) spr_set_workers(want_poly);
     }
-    if (spr_spu_count() != before)
-        logf_("spu: the polygon renderer has %d of %d SPUs (FMV decoding %s)\n",
-              spr_spu_count(), spr_max_spu(), mdec_up ? "on the other 2" : "off");
+
+    after_mdec = spu_mdec_active() ? spu_mdec_nspu() : 0;
+    if (spr_spu_count() != before_poly || after_mdec != before_mdec) {
+        if (spu_on)
+            logf_("spu: the polygon renderer has %d of %d SPUs (FMV/smoothing %s)\n",
+                  spr_spu_count(), spr_max_spu(), after_mdec ? "on the other 2" : "off");
+        else
+            logf_("spu: FMV/smoothing workers have %d of %d SPUs (polygon renderer off)\n",
+                  after_mdec, spr_max_spu());
+    }
 }
 
 static void apply_spu_mdec(void) { spu_budget(); }
