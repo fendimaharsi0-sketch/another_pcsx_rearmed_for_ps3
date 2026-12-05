@@ -64,7 +64,7 @@ P
 fpc() {
   cgc -quiet -profile fp40 -o "$2.fp40" "$1" || exit 1
   python3 tools/fpcheck.py "$2.fp40" || { echo "fragment program $1: colour register hazard" >&2; exit 1; }
-  cgcomp -f "$1" "$2" >/dev/null
+  cgcomp -f ${3:-} "$1" "$2" >/dev/null
 }
 cgcomp -v src/shaders/quad.vcg "$GEN/quad.vpo" >/dev/null
 # (SHARP: the sharp bilinear picture filter)
@@ -80,7 +80,7 @@ done
 # the picture filters of post.fcg: CRT, CRT flat, scanlines, LCD grid, composite, sharpen
 for p in 1 2 3 4 5 6; do
   cpp -P -DPOST=$p src/shaders/post.fcg >"$GEN/post$p.fcg"
-  fpc "$GEN/post$p.fcg" "$GEN/post$p.fpo"
+  fpc "$GEN/post$p.fcg" "$GEN/post$p.fpo" -Wcg,-nofastprecision
 done
 {
     c_array "$GEN/quad.vpo" quad_vpo
