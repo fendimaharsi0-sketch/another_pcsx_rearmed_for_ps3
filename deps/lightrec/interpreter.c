@@ -599,7 +599,8 @@ static u32 int_LUI(struct interpreter *inter)
 {
 	struct opcode_i *op = &inter->op->i;
 
-	inter->state->regs.gpr[op->rt] = op->imm << 16;
+	if (likely(op->rt))
+		inter->state->regs.gpr[op->rt] = op->imm << 16;
 
 	return jump_next(inter);
 }
@@ -671,7 +672,8 @@ static u32 int_special_SRL(struct interpreter *inter)
 	struct opcode *op = inter->op;
 	u32 rt = inter->state->regs.gpr[op->r.rt];
 
-	inter->state->regs.gpr[op->r.rd] = rt >> op->r.imm;
+	if (likely(op->r.rd))
+		inter->state->regs.gpr[op->r.rd] = rt >> op->r.imm;
 
 	return jump_next(inter);
 }
@@ -681,7 +683,8 @@ static u32 int_special_SRA(struct interpreter *inter)
 	struct opcode *op = inter->op;
 	s32 rt = inter->state->regs.gpr[op->r.rt];
 
-	inter->state->regs.gpr[op->r.rd] = rt >> op->r.imm;
+	if (likely(op->r.rd))
+		inter->state->regs.gpr[op->r.rd] = rt >> op->r.imm;
 
 	return jump_next(inter);
 }
@@ -692,7 +695,8 @@ static u32 int_special_SLLV(struct interpreter *inter)
 	u32 rs = inter->state->regs.gpr[op->r.rs];
 	u32 rt = inter->state->regs.gpr[op->r.rt];
 
-	inter->state->regs.gpr[op->r.rd] = rt << (rs & 0x1f);
+	if (likely(op->r.rd))
+		inter->state->regs.gpr[op->r.rd] = rt << (rs & 0x1f);
 
 	return jump_next(inter);
 }
@@ -703,7 +707,8 @@ static u32 int_special_SRLV(struct interpreter *inter)
 	u32 rs = inter->state->regs.gpr[op->r.rs];
 	u32 rt = inter->state->regs.gpr[op->r.rt];
 
-	inter->state->regs.gpr[op->r.rd] = rt >> (rs & 0x1f);
+	if (likely(op->r.rd))
+		inter->state->regs.gpr[op->r.rd] = rt >> (rs & 0x1f);
 
 	return jump_next(inter);
 }
@@ -714,7 +719,8 @@ static u32 int_special_SRAV(struct interpreter *inter)
 	u32 rs = inter->state->regs.gpr[op->r.rs];
 	s32 rt = inter->state->regs.gpr[op->r.rt];
 
-	inter->state->regs.gpr[op->r.rd] = rt >> (rs & 0x1f);
+	if (likely(op->r.rd))
+		inter->state->regs.gpr[op->r.rd] = rt >> (rs & 0x1f);
 
 	return jump_next(inter);
 }
@@ -1296,7 +1302,7 @@ u32 lightrec_handle_load_delay(struct lightrec_state *state,
 		/* Handle JALR / regimm opcodes setting $ra (or any other
 		 * register in the case of JALR) */
 		reg_mask = (u32)opcode_write_mask(c);
-		if (reg_mask)
+		if (reg_mask && ctz32(reg_mask))
 			state->regs.gpr[ctz32(reg_mask)] = pc + 8;
 
 		/* Handle delay slot of the branch opcode */

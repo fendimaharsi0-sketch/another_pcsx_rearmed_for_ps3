@@ -142,6 +142,7 @@ static void lightrec_flush_code_buffer(struct lightrec_state *state, void *d)
 	 * test compares against a cycle counter reset at every exit, so the buffer
 	 * stayed full and new blocks were only ever interpreted). */
 	lightrec_free_all_blocks_except(state->block_cache, NULL);
+	lightrec_invalidate_all(state);
 	lightrec_code_flushes++;
 	rec->must_flush = false;
 }
@@ -521,21 +522,29 @@ void * lightrec_recompiler_run_first_pass(struct lightrec_state *state,
 		lightrec_recompiler_add(state->rec, block);
 
 	if (likely(block->function)) {
-		if (block_has_flag(block, BLOCK_FULLY_TAGGED)) {
+		if (block_has_flag(block, BLOCK_FULLY_TAGGED) &&
+		    !block_has_flag(block, BLOCK_IN_QUEUE | BLOCK_SHOULD_RECOMPILE) &&
+		    block->opcode_list) {
 			old_flags = block_set_flags(block, BLOCK_NO_OPCODE_LIST);
 
 			if (!(old_flags & BLOCK_NO_OPCODE_LIST)) {
+				struct opcode *ops = block->opcode_list;
+
 				pr_debug("Block "PC_FMT" is fully tagged"
 					 " - free opcode list\n", block->pc);
 
 				/* The block was already compiled but the opcode list
 				 * didn't get freed yet - do it now */
-				lightrec_free_opcode_list(state, block->opcode_list);
+				block->opcode_list = NULL;
+				lightrec_free_opcode_list(state, ops);
 			}
 		}
 
 		return block->function;
 	}
+
+	if (!block->opcode_list)
+		return NULL;
 
 	/* Mark the opcode list as freed, so that the threaded compiler won't
 	 * free it while we're using it in the interpreter. */
@@ -549,14 +558,19 @@ void * lightrec_recompiler_run_first_pass(struct lightrec_state *state,
 
 	/* The block got compiled while the interpreter was running.
 	 * We can free the opcode list now. */
-	if (block->function && block_has_flag(block, BLOCK_FULLY_TAGGED)) {
+	if (block->function && block_has_flag(block, BLOCK_FULLY_TAGGED) &&
+	    !block_has_flag(block, BLOCK_IN_QUEUE | BLOCK_SHOULD_RECOMPILE) &&
+	    block->opcode_list) {
 		old_flags = block_set_flags(block, BLOCK_NO_OPCODE_LIST);
 
 		if (!(old_flags & BLOCK_NO_OPCODE_LIST)) {
+			struct opcode *ops = block->opcode_list;
+
 			pr_debug("Block "PC_FMT" is fully tagged"
 				 " - free opcode list\n", block->pc);
 
-			lightrec_free_opcode_list(state, block->opcode_list);
+			block->opcode_list = NULL;
+			lightrec_free_opcode_list(state, ops);
 		}
 	}
 
@@ -575,9 +589,8 @@ void lightrec_code_alloc_unlock(struct lightrec_state *state)
 
 void lightrec_recompiler_pause(struct recompiler *rec)
 {
-	rec->pause = true;
-
 	pthread_mutex_lock(&rec->mutex);
+	rec->pause = true;
 	pthread_cond_broadcast(&rec->cond);
 	lightrec_cancel_list(rec);
 	pthread_mutex_unlock(&rec->mutex);

@@ -884,7 +884,8 @@ static void lightrec_patch_known_zero(struct opcode *op,
 static void lightrec_reset_syncs(struct block *block)
 {
 	struct opcode *op, *list = block->opcode_list;
-	unsigned int i;
+	unsigned int i, syncs = 0;
+	const unsigned int max_syncs = ARRAY_SIZE(((struct lightrec_cstate *)0)->targets);
 	s32 offset;
 
 	for (i = 0; i < block->nb_ops; i++)
@@ -894,13 +895,30 @@ static void lightrec_reset_syncs(struct block *block)
 		op = &list[i];
 
 		if (has_delay_slot(op->c)) {
-			if (op_flag_local_branch(op->flags)) {
-				offset = i + 1 - op_flag_no_ds(op->flags) + (s16)op->i.imm;
-				list[offset].flags |= LIGHTREC_SYNC;
+			if (op_flag_emulate_branch(op->flags) && i + 2 < block->nb_ops) {
+				if (!op_flag_sync(list[i + 2].flags)) {
+					if (syncs < max_syncs) {
+						list[i + 2].flags |= LIGHTREC_SYNC;
+						syncs++;
+					}
+				}
 			}
+		}
+	}
 
-			if (op_flag_emulate_branch(op->flags) && i + 2 < block->nb_ops)
-				list[i + 2].flags |= LIGHTREC_SYNC;
+	for (i = 0; i < block->nb_ops; i++) {
+		op = &list[i];
+
+		if (has_delay_slot(op->c) && op_flag_local_branch(op->flags)) {
+			offset = i + 1 - op_flag_no_ds(op->flags) + (s16)op->i.imm;
+			if (!op_flag_sync(list[offset].flags)) {
+				if (syncs < max_syncs) {
+					list[offset].flags |= LIGHTREC_SYNC;
+					syncs++;
+				} else {
+					op->flags &= ~LIGHTREC_LOCAL_BRANCH;
+				}
+			}
 		}
 	}
 }
@@ -1606,7 +1624,7 @@ static int lightrec_local_branches(struct lightrec_state *state, struct block *b
 {
 	const struct opcode *ds;
 	struct opcode *list;
-	unsigned int i;
+	unsigned int i, count = 0;
 	s32 offset;
 
 	for (i = 0; i < block->nb_ops; i++) {
@@ -1615,7 +1633,13 @@ static int lightrec_local_branches(struct lightrec_state *state, struct block *b
 		if (should_emulate(list) || !is_local_branch(block, i))
 			continue;
 
+		if (count >= ARRAY_SIZE(((struct lightrec_cstate *)0)->local_branches))
+			break;
+
 		offset = i + 1 + (s16)list->c.i.imm;
+
+		if (offset - (s32)i > 96 || (s32)i - offset > 96)
+			continue;
 
 		pr_debug("Found local branch to offset 0x%"PRIx32"\n", offset << 2);
 
@@ -1636,9 +1660,22 @@ static int lightrec_local_branches(struct lightrec_state *state, struct block *b
 		}
 
 		list->flags |= LIGHTREC_LOCAL_BRANCH;
+		count++;
 	}
 
 	lightrec_reset_syncs(block);
+
+	/* Keep LIGHTREC_LOCAL_BRANCH only when its target actually kept a SYNC flag. */
+	for (i = 0; i < block->nb_ops; i++) {
+		list = &block->opcode_list[i];
+		if (!op_flag_local_branch(list->flags))
+			continue;
+
+		offset = i + 1 + (s16)list->c.i.imm;
+		if (offset < 0 || offset >= (s32)block->nb_ops ||
+		    !op_flag_sync(block->opcode_list[offset].flags))
+			list->flags &= ~LIGHTREC_LOCAL_BRANCH;
+	}
 
 	return 0;
 }

@@ -30,5 +30,7 @@ _Bool lightrec_block_is_outdated(struct lightrec_state *state, struct block *blo
 
 void lightrec_remove_outdated_blocks(struct blockcache *cache,
 				     const struct block *except);
+void lightrec_invalidate_blocks_in_range(struct blockcache *cache,
+					 u32 kaddr, u32 len);
 
 #endif /* __BLOCKCACHE_H__ */

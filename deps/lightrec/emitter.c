@@ -36,8 +36,12 @@ static void rec_exit_early(struct lightrec_cstate *state,
 static void
 lightrec_jump_to_fn(jit_state_t *_jit, void (*fn)(void))
 {
-	/* Prevent jit_jmpi() from using our cycles register as a temporary */
+	/* Prevent Lightning from reusing dispatcher-live registers (state,
+	 * cycle counter, next PC) as temporaries after their last block read. */
+	jit_live(LIGHTREC_REG_STATE);
 	jit_live(LIGHTREC_REG_CYCLE);
+	if (!lightrec_store_next_pc())
+		jit_live(JIT_V0);
 
 	jit_patch_abs(jit_jmpi(), fn);
 }
@@ -53,6 +57,7 @@ static void lightrec_jump_to_known_eob(struct lightrec_cstate *state,
 {
 	/* Load the LUT entry address to JIT_V1 where the dispatcher expects it */
 	jit_movi(JIT_V1, (uintptr_t)lut_address(state->state, lut_offset(imm)));
+	jit_live(JIT_V1);
 
 	lightrec_jump_to_fn(_jit, state->state->fast_eob);
 }
@@ -60,6 +65,7 @@ static void lightrec_jump_to_known_eob(struct lightrec_cstate *state,
 static void
 lightrec_jump_to_ds_check(struct lightrec_cstate *state, jit_state_t *_jit)
 {
+	jit_live(JIT_V1);
 	lightrec_jump_to_fn(_jit, state->state->ds_check_func);
 }
 
@@ -155,6 +161,7 @@ void lightrec_emit_jump_to_interpreter(struct lightrec_cstate *state,
 	jit_movi(JIT_V1, (uintptr_t)block);
 
 	jit_subi(LIGHTREC_REG_CYCLE, LIGHTREC_REG_CYCLE, state->cycles);
+	jit_live(JIT_V1);
 	lightrec_jump_to_fn(_jit, state->state->interpreter_func);
 }
 
@@ -1355,8 +1362,9 @@ static void rec_store_memory(struct lightrec_cstate *cstate,
 	bool need_tmp = !no_mask || add_imm || invalidate;
 	bool swc2 = c.i.op == OP_SWC2;
 	u8 in_reg = swc2 ? REG_TEMP : c.i.rt;
+	u8 rs_flags = (__WORDSIZE == 64 && no_mask) ? REG_ZEXT : 0;
 
-	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
+	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, rs_flags);
 	if (need_tmp)
 		tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
 
@@ -1845,7 +1853,8 @@ static void rec_load_memory(struct lightrec_cstate *cstate,
 		c.i.imm = 0;
 	}
 
-	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
+	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs,
+				   (__WORDSIZE == 64 && no_mask) ? REG_ZEXT : 0);
 	rt = lightrec_alloc_reg_out(reg_cache, _jit, out_reg, flags);
 
 	if ((op->i.op == OP_META_LWU && c.i.imm)
@@ -2030,6 +2039,8 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
 
 		/* Convert to KUNSEG */
 		jit_andi(rt, addr_reg, 0x1fc00000 | (BIOS_SIZE - 1));
+		if (!state->mirrors_mapped)
+			jit_ori(rt, rt, 0x1fc00000);
 
 		jit_movi(tmp, state->offset_bios);
 
@@ -2040,6 +2051,8 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
 
 			/* Convert to KUNSEG */
 			jit_andi(rt, addr_reg, 0x1f800fff);
+			if (!state->mirrors_mapped)
+				jit_ori(rt, rt, 0x1f800000);
 
 			if (state->offset_scratch)
 				jit_movi(tmp, state->offset_scratch);
@@ -3152,9 +3165,11 @@ void lightrec_rec_opcode(struct lightrec_cstate *state,
 		lightrec_regcache_reset(reg_cache);
 
 		pr_debug("Adding branch target at offset 0x%x\n", offset << 2);
-		target = &state->targets[state->nb_targets++];
-		target->offset = offset;
-		target->label = jit_indirect();
+		if (state->nb_targets < ARRAY_SIZE(state->targets)) {
+			target = &state->targets[state->nb_targets++];
+			target->offset = offset;
+			target->label = jit_indirect();
+		}
 	}
 
 	if (likely(op->opcode)) {

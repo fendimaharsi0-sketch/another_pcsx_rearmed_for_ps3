@@ -13,14 +13,36 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#if LIGHTREC_THREADED_BUILT
+#include <pthread.h>
+#endif
 
 /* Must be power of two */
 #define LUT_SIZE 0x4000
 
 struct blockcache {
 	struct lightrec_state *state;
+#if LIGHTREC_THREADED_BUILT
+	pthread_mutex_t lock;
+#endif
 	struct block * lut[LUT_SIZE];
 };
+
+static inline void cache_lock(struct blockcache *cache)
+{
+#if LIGHTREC_THREADED_BUILT
+	if (ENABLE_THREADED_COMPILER)
+		pthread_mutex_lock(&cache->lock);
+#endif
+}
+
+static inline void cache_unlock(struct blockcache *cache)
+{
+#if LIGHTREC_THREADED_BUILT
+	if (ENABLE_THREADED_COMPILER)
+		pthread_mutex_unlock(&cache->lock);
+#endif
+}
 
 u16 lightrec_get_lut_entry(const struct block *block)
 {
@@ -33,12 +55,14 @@ struct block * lightrec_find_block(struct blockcache *cache, u32 pc)
 
 	pc = kunseg(pc);
 
+	cache_lock(cache);
 	for (block = cache->lut[(pc >> 2) & (LUT_SIZE - 1)];
 	     block; block = block->next)
 		if (kunseg(block->pc) == pc)
-			return block;
+			break;
+	cache_unlock(cache);
 
-	return NULL;
+	return block;
 }
 
 struct block * lightrec_find_block_from_lut(struct blockcache *cache,
@@ -49,14 +73,16 @@ struct block * lightrec_find_block_from_lut(struct blockcache *cache,
 
 	addr_in_block = kunseg(addr_in_block);
 
+	cache_lock(cache);
 	for (block = cache->lut[lut_entry]; block; block = block->next) {
 		pc = kunseg(block->pc);
 		if (addr_in_block >= pc &&
 		    addr_in_block < pc + (block->nb_ops << 2))
-			return block;
+			break;
 	}
+	cache_unlock(cache);
 
-	return NULL;
+	return block;
 }
 
 void remove_from_code_lut(struct blockcache *cache, struct block *block)
@@ -73,13 +99,11 @@ void remove_from_code_lut(struct blockcache *cache, struct block *block)
 void lightrec_register_block(struct blockcache *cache, struct block *block)
 {
 	u32 pc = kunseg(block->pc);
-	struct block *old;
 
-	old = cache->lut[(pc >> 2) & (LUT_SIZE - 1)];
-	if (old)
-		block->next = old;
-
+	cache_lock(cache);
+	block->next = cache->lut[(pc >> 2) & (LUT_SIZE - 1)];
 	cache->lut[(pc >> 2) & (LUT_SIZE - 1)] = block;
+	cache_unlock(cache);
 
 	remove_from_code_lut(cache, block);
 }
@@ -87,19 +111,25 @@ void lightrec_register_block(struct blockcache *cache, struct block *block)
 void lightrec_unregister_block(struct blockcache *cache, struct block *block)
 {
 	u32 pc = kunseg(block->pc);
-	struct block *old = cache->lut[(pc >> 2) & (LUT_SIZE - 1)];
+	struct block *old;
+
+	cache_lock(cache);
+	old = cache->lut[(pc >> 2) & (LUT_SIZE - 1)];
 
 	if (old == block) {
 		cache->lut[(pc >> 2) & (LUT_SIZE - 1)] = old->next;
+		cache_unlock(cache);
 		return;
 	}
 
 	for (; old; old = old->next) {
 		if (old->next == block) {
 			old->next = block->next;
+			cache_unlock(cache);
 			return;
 		}
 	}
+	cache_unlock(cache);
 
 	pr_err("Block at "PC_FMT" is not in cache\n", block->pc);
 }
@@ -116,38 +146,58 @@ static void lightrec_free_blocks(struct blockcache *cache,
 				 const struct block *except, bool all)
 {
 	struct lightrec_state *state = cache->state;
-	struct block *block, *next;
-	bool outdated = all;
+	struct block *block, *prev;
+	bool outdated;
 	unsigned int i;
 	u8 old_flags;
 
 	for (i = 0; i < LUT_SIZE; i++) {
-		for (block = cache->lut[i]; block; block = next) {
-			next = block->next;
-
-			if (except && block == except)
+		cache_lock(cache);
+		prev = NULL;
+		for (block = cache->lut[i]; block; ) {
+			if (except && block == except) {
+				prev = block;
+				block = block->next;
 				continue;
-
-			if (!all) {
-				outdated = lightrec_block_is_old(state, block) ||
-					lightrec_block_is_outdated(state, block);
 			}
 
-			if (!outdated)
+			outdated = all ||
+				lightrec_block_is_old(state, block) ||
+				lightrec_block_is_outdated(state, block);
+
+			if (!outdated) {
+				prev = block;
+				block = block->next;
 				continue;
+			}
 
 			old_flags = block_set_flags(block, BLOCK_IS_DEAD);
-
-			if (!(old_flags & BLOCK_IS_DEAD)) {
-				if (ENABLE_THREADED_COMPILER)
-					lightrec_recompiler_remove(state->rec, block);
-
-				pr_debug("Freeing outdated block at "PC_FMT"\n", block->pc);
-				remove_from_code_lut(cache, block);
-				lightrec_unregister_block(cache, block);
-				lightrec_free_block(state, block);
+			if (old_flags & BLOCK_IS_DEAD) {
+				prev = block;
+				block = block->next;
+				continue;
 			}
+
+			if (prev)
+				prev->next = block->next;
+			else
+				cache->lut[i] = block->next;
+			block->next = NULL;
+
+			cache_unlock(cache);
+
+			if (ENABLE_THREADED_COMPILER)
+				lightrec_recompiler_remove(state->rec, block);
+
+			pr_debug("Freeing outdated block at "PC_FMT"\n", block->pc);
+			remove_from_code_lut(cache, block);
+			lightrec_free_block(state, block);
+
+			cache_lock(cache);
+			prev = NULL;
+			block = cache->lut[i];
 		}
+		cache_unlock(cache);
 	}
 }
 
@@ -157,6 +207,26 @@ void lightrec_remove_outdated_blocks(struct blockcache *cache,
 	pr_info("Running out of code space. Cleaning block cache...\n");
 
 	lightrec_free_blocks(cache, except, false);
+}
+
+void lightrec_invalidate_blocks_in_range(struct blockcache *cache,
+					 u32 kaddr, u32 len)
+{
+	struct block *block;
+	unsigned int i;
+	u32 pc;
+
+	(void)len;
+
+	cache_lock(cache);
+	for (i = 0; i < LUT_SIZE; i++) {
+		for (block = cache->lut[i]; block; block = block->next) {
+			pc = kunseg(block->pc);
+			if (pc < kaddr && pc + (block->nb_ops << 2) > kaddr)
+				remove_from_code_lut(cache, block);
+		}
+	}
+	cache_unlock(cache);
 }
 
 void lightrec_free_all_blocks_except(struct blockcache *cache,
@@ -173,6 +243,9 @@ void lightrec_free_all_blocks(struct blockcache *cache)
 void lightrec_free_block_cache(struct blockcache *cache)
 {
 	lightrec_free_all_blocks(cache);
+#if LIGHTREC_THREADED_BUILT
+	pthread_mutex_destroy(&cache->lock);
+#endif
 	lightrec_free(cache->state, MEM_FOR_LIGHTREC, sizeof(*cache), cache);
 }
 
@@ -184,6 +257,12 @@ struct blockcache * lightrec_blockcache_init(struct lightrec_state *state)
 	if (!cache)
 		return NULL;
 
+#if LIGHTREC_THREADED_BUILT
+	if (pthread_mutex_init(&cache->lock, NULL)) {
+		lightrec_free(state, MEM_FOR_LIGHTREC, sizeof(*cache), cache);
+		return NULL;
+	}
+#endif
 	cache->state = state;
 
 	return cache;
