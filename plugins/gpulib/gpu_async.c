@@ -42,11 +42,13 @@
 #define BARRIER() __asm__ __volatile__ ("dmb ishst" ::: "memory")
 #elif defined(HAVE_ARMV6)
 #define BARRIER() __asm__ __volatile__ ("mcr p15, 0, %0, c7, c10, 5" :: "r"(0) : "memory")
+#elif defined(__powerpc__) || defined(__ppc__) || defined(__PPC__) || defined(__lv2ppu__)
+#define BARRIER() __asm__ __volatile__ ("lwsync" ::: "memory")
 #else
 #define BARRIER() __asm__ __volatile__ ("" ::: "memory")
 #endif
-#define RDPOS(pos_) *(volatile uint32_t *)&(pos_)
-#define WRPOS(pos_, d_) *(volatile uint32_t *)&(pos_) = (d_)
+#define RDPOS(pos_) __atomic_load_n(&(pos_), __ATOMIC_ACQUIRE)
+#define WRPOS(pos_, d_) __atomic_store_n(&(pos_), (d_), __ATOMIC_RELEASE)
 
 enum waitmode {
   waitmode_none = 0,
@@ -443,8 +445,8 @@ int gpu_async_try_dma(struct psx_gpu *gpu, const uint32_t *data, int words)
   used = agpu->pos_added - RDPOS(agpu->pos_used);
   if (RDPOS(agpu->idle) && used == 0)
     return 0;
-  // only proceed if there is space to avoid messy sync
-  if (AGPU_BUF_LEN - used < sizeof(cmd) / 4 + ((w + 1) / 2) * (h + 1)) {
+  // only proceed if there is space to avoid messy sync (extra slack for ring wrap)
+  if (AGPU_BUF_LEN - used < sizeof(cmd) / 4 + 3 + ((w + 1) / 2) * (h + 2)) {
     agpu_log(gpu, "agpu: dma: used %d\n", used);
     return 0;
   }
@@ -463,10 +465,13 @@ int gpu_async_try_dma(struct psx_gpu *gpu, const uint32_t *data, int words)
     for (; h > 0; data += w / 2, h--)
       bad |= !do_add_pos(agpu, data, w / 2, &pos_added);
   }
-  assert(!bad); (void)bad;
+  assert(!bad);
+  if (bad)
+    return 0;
 
+  BARRIER();
   slock_lock(agpu->lock);
-  agpu->pos_added = pos_added;
+  WRPOS(agpu->pos_added, pos_added);
   run_thread_nolock(agpu);
   slock_unlock(agpu->lock);
 
@@ -548,8 +553,9 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
     }
 
     assert(done > 0);
+    BARRIER();
     slock_lock(agpu->lock);
-    agpu->pos_used += done;
+    WRPOS(agpu->pos_used, agpu->pos_used + done);
     switch (agpu->wait_mode) {
       case waitmode_target:
         if ((int32_t)(agpu->pos_used - agpu->pos_target) < 0)

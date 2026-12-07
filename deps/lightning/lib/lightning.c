@@ -2076,15 +2076,15 @@ _jit_optimize(jit_state_t *_jit)
 
     /* If instructions were removed or first pass did modify the entry
      * state of any block */
-    if (todo) {
-	do_setup();
-	todo = 0;
-	do {
-	    do_follow(0);
-	    /* If any block again has the entry state modified. */
-	    todo = check_block_again();
-	} while (todo);
-    }
+	if (todo) {
+	    do_setup();
+	    todo = 0;
+	    do {
+		do_follow(1);
+		/* If any block again has the entry state modified. */
+		todo = check_block_again();
+	    } while (todo);
+	}
 
     for (node = _jitc->head; node; node = node->next) {
 	mask = jit_classify(node->code);
@@ -2554,6 +2554,8 @@ _jit_emit(jit_state_t *_jit)
 	    }
 #if !HAVE_MMAP
 	    assert(_jit->user_code);
+	    if (_jit->user_code)
+		goto fail;
 #else
 	    if (_jit->user_code)
 		goto fail;
@@ -2628,10 +2630,8 @@ _jit_emit(jit_state_t *_jit)
 
     return (_jit->code.ptr);
 
-#if HAVE_MMAP
 fail:
     return (NULL);
-#endif /* HAVE_MMAP */
 }
 
 void
@@ -2970,17 +2970,24 @@ _jit_follow(jit_state_t *_jit, jit_block_t *block)
 			 * means that only JIT_Vn registers can be trusted on
 			 * arrival of jmpr.
 			 */
-			jit_regset_set_ui(&regmask, 0);
+			jit_regset_set_ui(&regtemp, 0);
 			for (regno = 0; regno < _jitc->reglen; regno++) {
 			    spec = jit_class(_rvs[regno].spec);
 			    if ((spec & (jit_class_gpr|jit_class_fpr)) &&
 				(spec & jit_class_sav))
-				jit_regset_setbit(&regmask, regno);
+				jit_regset_setbit(&regtemp, regno);
 			}
 			/*   Assume non callee save registers are live due
 			 * to jump to unknown location. */
 			/* Treat all callee save as live. */
-			jit_regset_ior(&block->reglive, &reglive, &regmask);
+			jit_regset_and(&regtemp, &regmask, &regtemp);
+			if (jit_regset_set_p(&regtemp)) {
+			    jit_regset_ior(&block->reglive, &reglive, &regtemp);
+			    jit_regset_com(&regtemp, &regtemp);
+			    jit_regset_and(&block->regmask,
+					   &block->regmask, &regtemp);
+			    block->again = 1;
+			}
 			/* Treat anything else as dead. */
 			return;
 		    }

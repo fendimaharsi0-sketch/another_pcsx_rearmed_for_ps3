@@ -1475,33 +1475,65 @@ _depr(jit_state_t *_jit,
 }
 
 static void
+_emit_brx(jit_state_t *_jit, jit_bool_t is_32,
+	  jit_int32_t d, jit_int32_t a, jit_int32_t b)
+{
+    if (is_32)
+	LWBRX(d, a, b);
+    else
+	LHBRX(d, a, b);
+}
+
+static jit_bool_t
+_bswapr_load_peephole(jit_state_t *_jit, jit_int32_t r0,
+		      jit_uint32_t idx_op, jit_uint32_t disp_op,
+		      jit_bool_t is_32)
+{
+    jit_uint32_t	prev = *(_jit->pc.ui - 1);
+    jit_int32_t		reg, reg2, addr_reg;
+    jit_int16_t		disp;
+
+    if ((prev & 0xffe007ff) == (idx_op | (r0 << 21))) {
+	_jit->pc.ui--;
+	_emit_brx(_jit, is_32, r0, (prev >> 16) & 0x1f, (prev >> 11) & 0x1f);
+	return 1;
+    }
+
+    if ((prev & 0xffe00000) == (disp_op | (r0 << 21))) {
+	disp = (jit_int16_t)prev;
+	addr_reg = (prev >> 16) & 0x1f;
+	_jit->pc.ui--;
+	if (disp == 0) {
+	    _emit_brx(_jit, is_32, r0, _R0_REGNO, addr_reg);
+	    return 1;
+	}
+	reg = jit_get_reg(jit_class_gpr);
+	if (rn(reg) == addr_reg) {
+	    reg2 = jit_get_reg(jit_class_gpr);
+	    LI(rn(reg2), disp);
+	    _emit_brx(_jit, is_32, r0, rn(reg2), addr_reg);
+	    jit_unget_reg(reg2);
+	}
+	else {
+	    LI(rn(reg), disp);
+	    _emit_brx(_jit, is_32, r0, rn(reg), addr_reg);
+	}
+	jit_unget_reg(reg);
+	return 1;
+    }
+
+    return 0;
+}
+
+static void
 _bswapr_us(jit_state_t *_jit, jit_int32_t r0, jit_int32_t r1, jit_bool_t no_flag)
 {
-    jit_int32_t		reg, addr_reg;
-
     /* Convert load followed by bswap to a single instruction */
     /* FIXME r0 and r1 do not need to be the same, only must check if
      * r1 was loaded in previous instruction */
-    if (no_flag && r0 == r1) {
-        if ((*(_jit->pc.ui - 1) & 0xffe007ff) == (0x7c00022e | r0 << 21)) {
-            /* Convert LHZX to LHBRX */
-            _jit->pc.ui--;
-            LHBRX(r0, (*_jit->pc.ui >> 16) & 0x1f, (*_jit->pc.ui >> 11) & 0x1f);
-            return;
-        }
-
-        if ((*(_jit->pc.ui - 1) & 0xffe00000) == (0xa0000000 | r0 << 21)) {
-            /* Convert LHZ to LHBRX */
-            _jit->pc.ui--;
-            addr_reg = (*_jit->pc.ui >> 16) & 0x1f;
-
-            reg = jit_get_reg(jit_class_gpr);
-            LI(rn(reg), (short)*_jit->pc.ui);
-            LHBRX(r0, rn(reg), addr_reg);
-            jit_unget_reg(reg);
-            return;
-        }
-    }
+    if (no_flag && r0 == r1 &&
+	_bswapr_load_peephole(_jit, r0, 0x7c00022e, 0xa0000000, 0))
+	return;
 
     if (r0 == r1) {
         RLWIMI(r0, r0, 16, 8, 15);
@@ -1515,31 +1547,14 @@ _bswapr_us(jit_state_t *_jit, jit_int32_t r0, jit_int32_t r1, jit_bool_t no_flag
 static void
 _bswapr_ui(jit_state_t *_jit, jit_int32_t r0, jit_int32_t r1, jit_bool_t no_flag)
 {
-    jit_int32_t		reg, addr_reg;
+    jit_int32_t		reg;
 
     /* Convert load followed by bswap to a single instruction */
     /* FIXME r0 and r1 do not need to be the same, only must check if
      * r1 was loaded in previous instruction */
-    if (no_flag && r0 == r1) {
-        if ((*(_jit->pc.ui - 1) & 0xffe007ff) == (0x7c00002e | r0 << 21)) {
-            /* Convert LWZX to LWBRX */
-            _jit->pc.ui--;
-            LWBRX(r0, (*_jit->pc.ui >> 16) & 0x1f, (*_jit->pc.ui >> 11) & 0x1f);
-            return;
-        }
-
-        if ((*(_jit->pc.ui - 1) & 0xffe00000) == (0x80000000 | r0 << 21)) {
-            /* Convert LWZ to LWBRX */
-            _jit->pc.ui--;
-            addr_reg = (*_jit->pc.ui >> 16) & 0x1f;
-
-            reg = jit_get_reg(jit_class_gpr);
-            LI(rn(reg), (short)*_jit->pc.ui);
-            LWBRX(r0, rn(reg), addr_reg);
-            jit_unget_reg(reg);
-            return;
-        }
-    }
+    if (no_flag && r0 == r1 &&
+	_bswapr_load_peephole(_jit, r0, 0x7c00002e, 0x80000000, 1))
+	return;
 
     reg = jit_get_reg(jit_class_gpr);
     ROTLWI(rn(reg), r1, 8);
@@ -2393,22 +2408,31 @@ _nei(jit_state_t *_jit, jit_int32_t r0, jit_int32_t r1, jit_word_t i0)
     EXTRWI(r0, r0, 1, CR_EQ);
 }
 
+/* Always use a 26-bit branch behind an inverted short conditional branch so
+ * conditional targets beyond +/-32 KiB never truncate or set AA=1 in release
+ * builds. */
+static jit_word_t
+_emit_bc(jit_state_t *_jit, int bo, int bi, jit_word_t i0)
+{
+    jit_word_t		d, w;
+    BC(bo ^ 8, bi, 8);
+    w = _jit->pc.w;
+    d = (i0 - w) & ~3;
+    B(d);
+    return (w);
+}
+
 static jit_word_t
 _bltr(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPX(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLT(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_LT, i0);
 }
 
 static jit_word_t
 _blti(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_sign_extend_short_p(i1))
 	CMPXI(r0, i1);
     else {
@@ -2417,28 +2441,20 @@ _blti(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPX(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLT(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_LT, i0);
 }
 
 static jit_word_t
 _bltr_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPLW(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLT(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_LT, i0);
 }
 
 static jit_word_t
 _blti_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_zero_extend_short_p(i1))
 	CMPLWI(r0, i1);
     else {
@@ -2447,28 +2463,20 @@ _blti_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPLW(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLT(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_LT, i0);
 }
 
 static jit_word_t
 _bler(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPX(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_GT, i0);
 }
 
 static jit_word_t
 _blei(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_sign_extend_short_p(i1))
 	CMPXI(r0, i1);
     else {
@@ -2477,28 +2485,20 @@ _blei(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPX(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_GT, i0);
 }
 
 static jit_word_t
 _bler_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPLW(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_GT, i0);
 }
 
 static jit_word_t
 _blei_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_zero_extend_short_p(i1))
 	CMPLWI(r0, i1);
     else {
@@ -2507,28 +2507,20 @@ _blei_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPLW(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_GT, i0);
 }
 
 static jit_word_t
 _beqr(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPX(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BEQ(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_EQ, i0);
 }
 
 static jit_word_t
 _beqi(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_sign_extend_short_p(i1))
 	CMPXI(r0, i1);
     else if (can_zero_extend_short_p(i1))
@@ -2539,28 +2531,20 @@ _beqi(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPX(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BEQ(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_EQ, i0);
 }
 
 static jit_word_t
 _bger(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPX(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_LT, i0);
 }
 
 static jit_word_t
 _bgei(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_sign_extend_short_p(i1))
 	CMPXI(r0, i1);
     else {
@@ -2569,28 +2553,20 @@ _bgei(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPX(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_LT, i0);
 }
 
 static jit_word_t
 _bger_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPLW(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_LT, i0);
 }
 
 static jit_word_t
 _bgei_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_zero_extend_short_p(i1))
 	CMPLWI(r0, i1);
     else {
@@ -2599,28 +2575,20 @@ _bgei_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPLW(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_LT, i0);
 }
 
 static jit_word_t
 _bgtr(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPX(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGT(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_GT, i0);
 }
 
 static jit_word_t
 _bgti(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_sign_extend_short_p(i1))
 	CMPXI(r0, i1);
     else {
@@ -2629,28 +2597,20 @@ _bgti(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPX(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGT(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_GT, i0);
 }
 
 static jit_word_t
 _bgtr_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPLW(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGT(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_GT, i0);
 }
 
 static jit_word_t
 _bgti_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_zero_extend_short_p(i1))
 	CMPLWI(r0, i1);
     else {
@@ -2659,28 +2619,20 @@ _bgti_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPLW(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGT(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_GT, i0);
 }
 
 static jit_word_t
 _bner(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     CMPX(r0, r1);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BNE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_EQ, i0);
 }
 
 static jit_word_t
 _bnei(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
     if (can_sign_extend_short_p(i1))
 	CMPXI(r0, i1);
     else if (can_zero_extend_short_p(i1))
@@ -2691,10 +2643,7 @@ _bnei(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 	CMPX(r0, rn(reg));
 	jit_unget_reg(reg);
     }
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BNE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_EQ, i0);
 }
 
 static jit_word_t
@@ -2748,13 +2697,9 @@ _bmci(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 static jit_word_t
 _boaddr(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     ADDO(r0, r0, r1);
     MCRXR(CR_0);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGT(d);				/* GT = bit 1 of XER = OV */
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_GT, i0);	/* GT = bit 1 of XER = OV */
 }
 
 static jit_word_t
@@ -2772,13 +2717,9 @@ _boaddi(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 static jit_word_t
 _bxaddr(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     ADDO(r0, r0, r1);
     MCRXR(CR_0);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_GT, i0);
 }
 
 static jit_word_t
@@ -2796,13 +2737,9 @@ _bxaddi(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 static jit_word_t
 _bosubr(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     SUBO(r0, r0, r1);
     MCRXR(CR_0);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BGT(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_GT, i0);
 }
 
 static jit_word_t
@@ -2820,13 +2757,9 @@ _bosubi(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 static jit_word_t
 _bxsubr(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     SUBO(r0, r0, r1);
     MCRXR(CR_0);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BLE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_GT, i0);
 }
 
 static jit_word_t
@@ -2844,27 +2777,20 @@ _bxsubi(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 static jit_word_t
 _boaddr_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     ADDC(r0, r0, r1);
     MCRXR(CR_0);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BEQ(d);				/* EQ = bit 2 of XER = CA */
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_EQ, i0);	/* EQ = bit 2 of XER = CA */
 }
 
 static jit_word_t
 _boaddi_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
+    jit_word_t		w;
     if (can_sign_extend_short_p(i1)) {
 	ADDIC(r0, r0, i1);
 	MCRXR(CR_0);
-	w = _jit->pc.w;
-	d = (i0 - w) & ~3;
-	BEQ(d);
-	return (w);
+	return _emit_bc(_jit, BCC_T, CR_EQ, i0);
     }
     reg = jit_get_reg(jit_class_gpr|jit_class_nospill);
     movi(rn(reg), i1);
@@ -2876,27 +2802,20 @@ _boaddi_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 static jit_word_t
 _bxaddr_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     ADDC(r0, r0, r1);
     MCRXR(CR_0);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BNE(d);
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_EQ, i0);
 }
 
 static jit_word_t
 _bxaddi_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 {
     jit_int32_t		reg;
-    jit_word_t		d, w;
+    jit_word_t		w;
     if (can_sign_extend_short_p(i1)) {
 	ADDIC(r0, r0, i1);
 	MCRXR(CR_0);
-	w = _jit->pc.w;
-	d = (i0 - w) & ~3;
-	BNE(d);
-	return (w);
+	return _emit_bc(_jit, BCC_F, CR_EQ, i0);
     }
     reg = jit_get_reg(jit_class_gpr|jit_class_nospill);
     movi(rn(reg), i1);
@@ -2908,13 +2827,9 @@ _bxaddi_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 static jit_word_t
 _bosubr_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     SUBC(r0, r0, r1);
     MCRXR(CR_0);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BNE(d);				/* PPC uses "carry" not "borrow" */
-    return (w);
+    return _emit_bc(_jit, BCC_F, CR_EQ, i0);	/* PPC uses "carry" not "borrow" */
 }
 
 static jit_word_t
@@ -2932,13 +2847,9 @@ _bosubi_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_word_t i1)
 static jit_word_t
 _bxsubr_u(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
 {
-    jit_word_t		d, w;
     SUBC(r0, r0, r1);
     MCRXR(CR_0);
-    w = _jit->pc.w;
-    d = (i0 - w) & ~3;
-    BEQ(d);
-    return (w);
+    return _emit_bc(_jit, BCC_T, CR_EQ, i0);
 }
 
 static jit_word_t
@@ -3372,7 +3283,7 @@ _ldxi_ui(jit_state_t *_jit, jit_int32_t r0, jit_int32_t r1, jit_word_t i0)
 {
     jit_int32_t		reg;
     if (i0 == 0)
-	ldr_i(r0, r1);
+	ldr_ui(r0, r1);
     else if (can_sign_extend_short_p(i0)) {
 	if (r1 == _R0_REGNO) {
 	    reg = jit_get_reg(jit_class_gpr);
@@ -3689,7 +3600,7 @@ _stxi_c(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
     else if (can_sign_extend_short_p(i0)) {
 	if (r0 == _R0_REGNO) {
 	    reg = jit_get_reg(jit_class_gpr);
-	    movr(rn(reg), i0);
+	    movr(rn(reg), r0);
 	    STB(r1, rn(reg), i0);
 	    jit_unget_reg(reg);
 	}
@@ -3757,7 +3668,7 @@ _stxi_s(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
     else if (can_sign_extend_short_p(i0)) {
 	if (r0 == _R0_REGNO) {
 	    reg = jit_get_reg(jit_class_gpr);
-	    movr(rn(reg), i0);
+	    movr(rn(reg), r0);
 	    STH(r1, rn(reg), i0);
 	    jit_unget_reg(reg);
 	}
@@ -3825,7 +3736,7 @@ _stxi_i(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
     else if (can_sign_extend_short_p(i0)) {
 	if (r0 == _R0_REGNO) {
 	    reg = jit_get_reg(jit_class_gpr);
-	    movr(rn(reg), i0);
+	    movr(rn(reg), r0);
 	    STW(r1, rn(reg), i0);
 	    jit_unget_reg(reg);
 	}
@@ -3894,7 +3805,7 @@ _stxi_l(jit_state_t *_jit, jit_word_t i0, jit_int32_t r0, jit_int32_t r1)
     else if (can_sign_extend_short_p(i0) && !(i0 & 3)) {
 	if (r0 == _R0_REGNO) {
 	    reg = jit_get_reg(jit_class_gpr);
-	    movr(rn(reg), i0);
+	    movr(rn(reg), r0);
 	    STD(r1, rn(reg), i0);
 	    jit_unget_reg(reg);
 	}

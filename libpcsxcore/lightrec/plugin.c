@@ -758,8 +758,9 @@ static void lightrec_plugin_execute_block(psxRegisters *regs,
 
 static void lightrec_plugin_clear(u32 addr, u32 size)
 {
-	if ((addr == 0 && size == UINT32_MAX)
-	    || (lightrec_hacks & LIGHTREC_OPT_INV_DMA_ONLY))
+	if (addr == 0 && size == UINT32_MAX)
+		lightrec_recompile_all(lightrec_state);
+	else if (lightrec_hacks & LIGHTREC_OPT_INV_DMA_ONLY)
 		lightrec_invalidate_all(lightrec_state);
 	else
 		/* size * 4: PCSX uses DMA units */
@@ -782,7 +783,7 @@ static void lightrec_plugin_notify(enum R3000Anote note, void *data)
 	case R3000ACPU_NOTIFY_AFTER_LOAD_STATE:
 		lightrec_plugin_sync_regs_from_pcsx(data == NULL);
 		if (data == NULL)
-			lightrec_invalidate_all(lightrec_state);
+			lightrec_recompile_all(lightrec_state);
 		break;
 	}
 }
@@ -851,8 +852,8 @@ static void lightrec_plugin_reset(void)
 
 	regs = lightrec_get_registers(lightrec_state);
 
-	/* Invalidate all blocks */
-	lightrec_invalidate_all(lightrec_state);
+	/* Invalidate and free all blocks */
+	lightrec_recompile_all(lightrec_state);
 
 	/* Reset registers */
 	memset(regs, 0, sizeof(*regs));

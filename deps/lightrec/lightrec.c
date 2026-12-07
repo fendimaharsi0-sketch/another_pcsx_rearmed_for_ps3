@@ -1269,6 +1269,8 @@ static struct block * generate_wrapper(struct lightrec_state *state,
 	for (i = 0; i < NUM_TEMPS; i++)
 		jit_ldxi(JIT_R(i + FIRST_TEMP), JIT_FP, sp + i * sizeof(void *));
 
+	jit_live(LIGHTREC_REG_STATE);
+	jit_live(LIGHTREC_REG_CYCLE);
 	jit_ret();
 	jit_epilog();
 
@@ -1323,13 +1325,17 @@ static u32 lightrec_memset_(struct lightrec_state *state)
 	u32 kunseg_pc = kunseg(state->regs.gpr[4]);
 	void *host;
 	const struct lightrec_mem_map *map = lightrec_get_map(state, &host, kunseg_pc);
-	u32 length = state->regs.gpr[5] * 4;
+	u64 length64 = (u64)state->regs.gpr[5] * 4;
+	u32 length, max_len;
 
 	if (!map) {
 		pr_err("Unable to find memory map for memset target address "PC_FMT"\n",
 		       kunseg_pc);
 		return 0;
 	}
+
+	max_len = map->length - (kunseg_pc - map->pc);
+	length = length64 > max_len ? max_len : (u32)length64;
 
 	pr_debug("Calling host memset, "PC_FMT" (host address 0x%"PRIxPTR") for %"PRIu32" bytes\n",
 		 kunseg_pc, (uintptr_t)host, length);
@@ -1643,7 +1649,8 @@ union code lightrec_read_opcode(struct lightrec_state *state, u32 pc)
 {
 	void *host = NULL;
 
-	lightrec_get_map(state, &host, kunseg(pc));
+	if (!lightrec_get_map(state, &host, kunseg(pc)) || !host)
+		return (union code) { .opcode = 0 };
 
 	const u32 *code = (u32 *)host;
 	return (union code) LE32TOH(*code);
@@ -1664,12 +1671,13 @@ void lightrec_free_opcode_list(struct lightrec_state *state, struct opcode *ops)
 		      list);
 }
 
-static unsigned int lightrec_get_mips_block_len(const u32 *src)
+static unsigned int lightrec_get_mips_block_len(const u32 *src,
+						unsigned int max_ops)
 {
 	unsigned int i;
 	union code c;
 
-	for (i = 1; ; i++) {
+	for (i = 1; i < max_ops; i++) {
 		c.opcode = LE32TOH(*src++);
 
 		if (is_syscall(c))
@@ -1681,15 +1689,18 @@ static unsigned int lightrec_get_mips_block_len(const u32 *src)
 		if (is_unconditional_jump(c))
 			return i + 1;
 	}
+
+	return max_ops;
 }
 
 static struct opcode * lightrec_disassemble(struct lightrec_state *state,
-					    const u32 *src, unsigned int *len)
+					    const u32 *src, unsigned int max_ops,
+					    unsigned int *len)
 {
 	struct opcode_list *list;
 	unsigned int i, length;
 
-	length = lightrec_get_mips_block_len(src);
+	length = lightrec_get_mips_block_len(src, max_ops);
 
 	list = lightrec_malloc(state, MEM_FOR_IR,
 			       sizeof(*list) + sizeof(struct opcode) * length);
@@ -1718,7 +1729,7 @@ static struct block * lightrec_precompile_block(struct lightrec_state *state,
 	void *host, *addr;
 	const struct lightrec_mem_map *map = lightrec_get_map(state, &host, kunseg(pc));
 	const u32 *code = (u32 *) host;
-	unsigned int length;
+	unsigned int length, max_ops;
 	bool fully_tagged;
 	u8 block_flags = 0;
 
@@ -1731,7 +1742,13 @@ static struct block * lightrec_precompile_block(struct lightrec_state *state,
 		return NULL;
 	}
 
-	list = lightrec_disassemble(state, code, &length);
+	max_ops = ((uintptr_t)map->address + map->length - (uintptr_t)host) / sizeof(u32);
+	if (!max_ops)
+		max_ops = 1;
+	else if (max_ops > 0xffff)
+		max_ops = 0xffff;
+
+	list = lightrec_disassemble(state, code, max_ops, &length);
 	if (!list) {
 		lightrec_free(state, MEM_FOR_IR, sizeof(*block), block);
 		return NULL;
@@ -1896,9 +1913,11 @@ static int lightrec_compile_block_(struct lightrec_cstate *cstate,
 	u8 old_flags;
 	u32 offset;
 
+	if (!block->opcode_list ||
+	    (block->function && block_has_flag(block, BLOCK_NO_OPCODE_LIST)))
+		return 0;
+
 	fully_tagged = lightrec_block_is_fully_tagged(block);
-	if (fully_tagged)
-		block_set_flags(block, BLOCK_FULLY_TAGGED);
 
 	_jit = jit_new_state();
 	if (!_jit)
@@ -2000,6 +2019,8 @@ static int lightrec_compile_block_(struct lightrec_cstate *cstate,
 			pr_err("Unable to find branch target\n");
 	}
 
+	jit_live(LIGHTREC_REG_STATE);
+	jit_live(LIGHTREC_REG_CYCLE);
 	jit_ret();
 	jit_epilog();
 
@@ -2025,8 +2046,21 @@ static int lightrec_compile_block_(struct lightrec_cstate *cstate,
 
 	/* Pause the reaper, because lightrec_reset_lut_offset() may try to set
 	 * the old block->function pointer to the code LUT. */
-	if (ENABLE_THREADED_COMPILER)
+	if (ENABLE_THREADED_COMPILER) {
 		lightrec_reaper_pause(state->reaper);
+
+		if (block_has_flag(block, BLOCK_IS_DEAD) ||
+		    block->hash != lightrec_calculate_block_hash(block)) {
+			lightrec_reaper_continue(state->reaper);
+			block->_jit = oldjit;
+			jit_clear_state();
+			_jit_destroy_state(_jit);
+			lightrec_free_function(state, new_fn);
+			lightrec_unregister(MEM_FOR_CODE, block->code_size);
+			block->code_size = old_code_size;
+			return 0;
+		}
+	}
 
 	block->function = new_fn;
 	block_clear_flags(block, BLOCK_SHOULD_RECOMPILE);
@@ -2119,19 +2153,24 @@ static int lightrec_compile_block_(struct lightrec_cstate *cstate,
 
 	jit_clear_state();
 
-	if (fully_tagged)
+	if (fully_tagged) {
+		block_set_flags(block, BLOCK_FULLY_TAGGED);
 		old_flags = block_set_flags(block, BLOCK_NO_OPCODE_LIST);
+	}
 
 	if (fully_tagged && !(old_flags & BLOCK_NO_OPCODE_LIST)) {
+		struct opcode *ops = block->opcode_list;
+
 		pr_debug("Block "PC_FMT" is fully tagged"
 			 " - free opcode list\n", block->pc);
 
 		if (ENABLE_THREADED_COMPILER) {
 			lightrec_reaper_add(state->reaper,
 					    lightrec_reap_opcode_list,
-					    block->opcode_list);
+					    ops);
 		} else {
-			lightrec_free_opcode_list(state, block->opcode_list);
+			block->opcode_list = NULL;
+			lightrec_free_opcode_list(state, ops);
 		}
 	}
 
@@ -2488,8 +2527,14 @@ void lightrec_invalidate(struct lightrec_state *state, u32 addr, u32 len)
 		return;
 	}
 
+	if (len > RAM_SIZE - kaddr)
+		len = RAM_SIZE - kaddr;
+
 	memset(lut_address(state, lut_offset(kaddr)), 0,
 	       ((len + 3) / 4) * lut_elm_size(state));
+
+	if (len >= 16)
+		lightrec_invalidate_blocks_in_range(state->block_cache, kaddr, len);
 }
 
 void lightrec_invalidate_all(struct lightrec_state *state)

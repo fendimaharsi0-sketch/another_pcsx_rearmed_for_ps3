@@ -94,25 +94,25 @@
     4,	/* comr */
     4,	/* comi */
     12, /* ltr */
-    12, /* lti */
+    44, /* lti */
     12, /* ltr_u */
-    16, /* lti_u */
+    44, /* lti_u */
     16, /* ler */
-    16, /* lei */
+    48, /* lei */
     16, /* ler_u */
-    16, /* lei_u */
+    48, /* lei_u */
     12, /* eqr */
-    12, /* eqi */
+    44, /* eqi */
     16, /* ger */
-    16, /* gei */
+    48, /* gei */
     16, /* ger_u */
-    16, /* gei_u */
+    48, /* gei_u */
     12, /* gtr */
-    12, /* gti */
+    44, /* gti */
     12, /* gtr_u */
-    12, /* gti_u */
+    44, /* gti_u */
     16, /* ner */
-    16, /* nei */
+    48, /* nei */
     4,	/* movr */
     8,	/* movi */
     12, /* movnr */
@@ -131,7 +131,7 @@
     0,	/* exti_i */
     0,	/* extr_ui */
     0,	/* exti_ui */
-    8,	/* bswapr_us */
+    16, /* bswapr_us */
     4,	/* bswapi_us */
     16, /* bswapr_ui */
     8,	/* bswapi_ui */
@@ -187,46 +187,46 @@
     12, /* stxi_i */
     0,	/* stxr_l */
     0,	/* stxi_l */
-    8,	/* bltr */
-    8,	/* blti */
-    8,	/* bltr_u */
-    12, /* blti_u */
-    8,	/* bler */
-    8,	/* blei */
-    8,	/* bler_u */
-    12, /* blei_u */
-    8,	/* beqr */
-    16, /* beqi */
-    8,	/* bger */
-    8,	/* bgei */
-    8,	/* bger_u */
-    8,	/* bgei_u */
-    8,	/* bgtr */
-    8,	/* bgti */
-    8,	/* bgtr_u */
-    8,	/* bgti_u */
-    8,	/* bner */
-    16, /* bnei */
-    12, /* bmsr */
-    12, /* bmsi */
-    12, /* bmcr */
-    12, /* bmci */
-    12, /* boaddr */
-    16, /* boaddi */
-    12, /* boaddr_u */
-    12, /* boaddi_u */
-    12, /* bxaddr */
-    16, /* bxaddi */
-    12, /* bxaddr_u */
-    12, /* bxaddi_u */
-    12, /* bosubr */
-    16, /* bosubi */
-    12, /* bosubr_u */
-    16, /* bosubi_u */
-    12, /* bxsubr */
-    16, /* bxsubi */
-    12, /* bxsubr_u */
-    16, /* bxsubi_u */
+    12, /* bltr */
+    12, /* blti */
+    12, /* bltr_u */
+    16, /* blti_u */
+    12, /* bler */
+    12, /* blei */
+    12, /* bler_u */
+    16, /* blei_u */
+    12, /* beqr */
+    20, /* beqi */
+    12, /* bger */
+    12, /* bgei */
+    12, /* bger_u */
+    12, /* bgei_u */
+    12, /* bgtr */
+    12, /* bgti */
+    12, /* bgtr_u */
+    12, /* bgti_u */
+    12, /* bner */
+    20, /* bnei */
+    16, /* bmsr */
+    16, /* bmsi */
+    16, /* bmcr */
+    16, /* bmci */
+    16, /* boaddr */
+    20, /* boaddi */
+    16, /* boaddr_u */
+    16, /* boaddi_u */
+    16, /* bxaddr */
+    20, /* bxaddi */
+    16, /* bxaddr_u */
+    16, /* bxaddi_u */
+    16, /* bosubr */
+    20, /* bosubi */
+    16, /* bosubr_u */
+    20, /* bosubi_u */
+    16, /* bxsubr */
+    20, /* bxsubi */
+    16, /* bxsubr_u */
+    20, /* bxsubi_u */
     8,	/* jmpr */
     4,	/* jmpi */
     28, /* callr */
@@ -692,25 +692,25 @@
     4,	/* comr */
     4,	/* comi */
     12, /* ltr */
-    12, /* lti */
+    44, /* lti */
     12, /* ltr_u */
-    16, /* lti_u */
+    44, /* lti_u */
     16, /* ler */
-    16, /* lei */
+    48, /* lei */
     16, /* ler_u */
-    16, /* lei_u */
+    48, /* lei_u */
     12, /* eqr */
-    12, /* eqi */
+    44, /* eqi */
     16, /* ger */
-    16, /* gei */
+    48, /* gei */
     16, /* ger_u */
-    16, /* gei_u */
+    48, /* gei_u */
     12, /* gtr */
-    12, /* gti */
+    44, /* gti */
     12, /* gtr_u */
-    12, /* gti_u */
+    44, /* gti_u */
     16, /* ner */
-    16, /* nei */
+    48, /* nei */
     4,	/* movr */
     8,	/* movi */
     12, /* movnr */
@@ -729,7 +729,7 @@
     0,	/* exti_i */
     0,	/* extr_ui */
     0,	/* exti_ui */
-    8,	/* bswapr_us */
+    16, /* bswapr_us */
     4,	/* bswapi_us */
     16, /* bswapr_ui */
     8,	/* bswapi_ui */
@@ -785,46 +785,46 @@
     12, /* stxi_i */
     0,	/* stxr_l */
     0,	/* stxi_l */
-    8,	/* bltr */
-    8,	/* blti */
-    8,	/* bltr_u */
-    12, /* blti_u */
-    8,	/* bler */
-    8,	/* blei */
-    8,	/* bler_u */
-    12, /* blei_u */
-    8,	/* beqr */
-    16, /* beqi */
-    8,	/* bger */
-    8,	/* bgei */
-    8,	/* bger_u */
-    8,	/* bgei_u */
-    8,	/* bgtr */
-    8,	/* bgti */
-    8,	/* bgtr_u */
-    8,	/* bgti_u */
-    8,	/* bner */
-    16, /* bnei */
-    12, /* bmsr */
-    12, /* bmsi */
-    12, /* bmcr */
-    12, /* bmci */
-    12, /* boaddr */
-    16, /* boaddi */
-    12, /* boaddr_u */
-    12, /* boaddi_u */
-    12, /* bxaddr */
-    16, /* bxaddi */
-    12, /* bxaddr_u */
-    12, /* bxaddi_u */
-    12, /* bosubr */
-    16, /* bosubi */
-    12, /* bosubr_u */
-    16, /* bosubi_u */
-    12, /* bxsubr */
-    16, /* bxsubi */
-    12, /* bxsubr_u */
-    16, /* bxsubi_u */
+    12, /* bltr */
+    12, /* blti */
+    12, /* bltr_u */
+    16, /* blti_u */
+    12, /* bler */
+    12, /* blei */
+    12, /* bler_u */
+    16, /* blei_u */
+    12, /* beqr */
+    20, /* beqi */
+    12, /* bger */
+    12, /* bgei */
+    12, /* bger_u */
+    12, /* bgei_u */
+    12, /* bgtr */
+    12, /* bgti */
+    12, /* bgtr_u */
+    12, /* bgti_u */
+    12, /* bner */
+    20, /* bnei */
+    16, /* bmsr */
+    16, /* bmsi */
+    16, /* bmcr */
+    16, /* bmci */
+    16, /* boaddr */
+    20, /* boaddi */
+    16, /* boaddr_u */
+    16, /* boaddi_u */
+    16, /* bxaddr */
+    20, /* bxaddi */
+    16, /* bxaddr_u */
+    16, /* bxaddi_u */
+    16, /* bosubr */
+    20, /* bosubi */
+    16, /* bosubr_u */
+    20, /* bosubi_u */
+    16, /* bxsubr */
+    20, /* bxsubi */
+    16, /* bxsubr_u */
+    20, /* bxsubi_u */
     8,	/* jmpr */
     4,	/* jmpi */
     12, /* callr */
@@ -1242,42 +1242,42 @@
     8,	/* va_arg_d */
     0,	/* va_end */
     4,	/* addr */
-    28, /* addi */
+    36, /* addi */
     4,	/* addcr */
-    28, /* addci */
+    36, /* addci */
     4,	/* addxr */
-    8,	/* addxi */
+    36, /* addxi */
     4,	/* subr */
-    28, /* subi */
+    36, /* subi */
     4,	/* subcr */
-    28, /* subci */
+    36, /* subci */
     4,	/* subxr */
-    8,	/* subxi */
+    36, /* subxi */
     44, /* rsbi */
     4,	/* mulr */
-    28, /* muli */
-    12, /* qmulr */
-    28, /* qmuli */
-    12, /* qmulr_u */
-    28, /* qmuli_u */
+    36, /* muli */
+    20, /* qmulr */
+    44, /* qmuli */
+    20, /* qmulr_u */
+    44, /* qmuli_u */
     4,	/* divr */
-    28, /* divi */
+    36, /* divi */
     4,	/* divr_u */
-    28, /* divi_u */
-    20, /* qdivr */
-    16, /* qdivi */
-    20, /* qdivr_u */
-    16, /* qdivi_u */
-    12, /* remr */
-    36, /* remi */
-    12, /* remr_u */
-    36, /* remi_u */
+    36, /* divi_u */
+    36, /* qdivr */
+    68, /* qdivi */
+    36, /* qdivr_u */
+    68, /* qdivi_u */
+    20, /* remr */
+    52, /* remi */
+    20, /* remr_u */
+    52, /* remi_u */
     4,	/* andr */
-    28, /* andi */
+    44, /* andi */
     4,	/* orr */
-    28, /* ori */
+    36, /* ori */
     4,	/* xorr */
-    28, /* xori */
+    36, /* xori */
     4,	/* lshr */
     4,	/* lshi */
     4,	/* rshr */
@@ -1289,25 +1289,25 @@
     4,	/* comr */
     4,	/* comi */
     12, /* ltr */
-    12, /* lti */
+    44, /* lti */
     12, /* ltr_u */
-    16, /* lti_u */
+    44, /* lti_u */
     16, /* ler */
-    16, /* lei */
+    48, /* lei */
     16, /* ler_u */
-    16, /* lei_u */
+    48, /* lei_u */
     12, /* eqr */
-    12, /* eqi */
+    44, /* eqi */
     16, /* ger */
-    16, /* gei */
+    48, /* gei */
     16, /* ger_u */
-    16, /* gei_u */
+    48, /* gei_u */
     12, /* gtr */
-    12, /* gti */
+    44, /* gti */
     12, /* gtr_u */
-    12, /* gti_u */
+    44, /* gti_u */
     16, /* ner */
-    16, /* nei */
+    48, /* nei */
     4,	/* movr */
     36, /* movi */
     12, /* movnr */
@@ -1325,8 +1325,8 @@
     4,	/* extr_i */
     4,	/* exti_i */
     4,	/* extr_ui */
-    16, /* exti_ui */
-    8,	/* bswapr_us */
+    24, /* exti_ui */
+    16, /* bswapr_us */
     4,	/* bswapi_us */
     16, /* bswapr_ui */
     8,	/* bswapi_ui */
@@ -1339,89 +1339,89 @@
     4,	/* htonr_ul */
     36, /* htoni_ul */
     8,	/* ldr_c */
-    28, /* ldi_c */
+    40, /* ldi_c */
     4,	/* ldr_uc */
-    24, /* ldi_uc */
+    36, /* ldi_uc */
     8,	/* ldr_s */
-    28, /* ldi_s */
+    40, /* ldi_s */
     4,	/* ldr_us */
-    24, /* ldi_us */
+    36, /* ldi_us */
     8,	/* ldr_i */
-    28, /* ldi_i */
+    40, /* ldi_i */
     4,	/* ldr_ui */
-    24, /* ldi_ui */
+    36, /* ldi_ui */
     4,	/* ldr_l */
-    24, /* ldi_l */
+    36, /* ldi_l */
     8,	/* ldxr_c */
-    16, /* ldxi_c */
+    40, /* ldxi_c */
     4,	/* ldxr_uc */
-    12, /* ldxi_uc */
+    36, /* ldxi_uc */
     8,	/* ldxr_s */
-    16, /* ldxi_s */
+    40, /* ldxi_s */
     4,	/* ldxr_us */
-    12, /* ldxi_us */
+    36, /* ldxi_us */
     8,	/* ldxr_i */
-    16, /* ldxi_i */
+    40, /* ldxi_i */
     4,	/* ldxr_ui */
-    12, /* ldxi_ui */
+    40, /* ldxi_ui */
     4,	/* ldxr_l */
-    12, /* ldxi_l */
+    36, /* ldxi_l */
     4,	/* str_c */
-    24, /* sti_c */
+    36, /* sti_c */
     4,	/* str_s */
-    24, /* sti_s */
+    36, /* sti_s */
     4,	/* str_i */
-    24, /* sti_i */
+    36, /* sti_i */
     4,	/* str_l */
-    24, /* sti_l */
+    36, /* sti_l */
     4,	/* stxr_c */
-    12, /* stxi_c */
+    36, /* stxi_c */
     4,	/* stxr_s */
-    12, /* stxi_s */
+    36, /* stxi_s */
     4,	/* stxr_i */
-    12, /* stxi_i */
+    36, /* stxi_i */
     4,	/* stxr_l */
-    12, /* stxi_l */
-    8,	/* bltr */
-    8,	/* blti */
-    8,	/* bltr_u */
-    12, /* blti_u */
-    8,	/* bler */
-    8,	/* blei */
-    8,	/* bler_u */
-    12, /* blei_u */
-    8,	/* beqr */
-    44, /* beqi */
-    8,	/* bger */
-    8,	/* bgei */
-    8,	/* bger_u */
-    8,	/* bgei_u */
-    8,	/* bgtr */
-    8,	/* bgti */
-    8,	/* bgtr_u */
-    8,	/* bgti_u */
-    8,	/* bner */
-    44, /* bnei */
-    12, /* bmsr */
-    12, /* bmsi */
-    12, /* bmcr */
-    12, /* bmci */
-    12, /* boaddr */
-    16, /* boaddi */
-    12, /* boaddr_u */
-    12, /* boaddi_u */
-    12, /* bxaddr */
-    16, /* bxaddi */
-    12, /* bxaddr_u */
-    12, /* bxaddi_u */
-    12, /* bosubr */
-    16, /* bosubi */
-    12, /* bosubr_u */
-    16, /* bosubi_u */
-    12, /* bxsubr */
-    16, /* bxsubi */
-    12, /* bxsubr_u */
-    16, /* bxsubi_u */
+    36, /* stxi_l */
+    12, /* bltr */
+    48, /* blti */
+    12, /* bltr_u */
+    48, /* blti_u */
+    12, /* bler */
+    48, /* blei */
+    12, /* bler_u */
+    48, /* blei_u */
+    12, /* beqr */
+    48, /* beqi */
+    12, /* bger */
+    48, /* bgei */
+    12, /* bger_u */
+    48, /* bgei_u */
+    12, /* bgtr */
+    48, /* bgti */
+    12, /* bgtr_u */
+    48, /* bgti_u */
+    12, /* bner */
+    48, /* bnei */
+    24, /* bmsr */
+    64, /* bmsi */
+    24, /* bmcr */
+    64, /* bmci */
+    16, /* boaddr */
+    48, /* boaddi */
+    16, /* boaddr_u */
+    48, /* boaddi_u */
+    16, /* bxaddr */
+    48, /* bxaddi */
+    16, /* bxaddr_u */
+    48, /* bxaddi_u */
+    16, /* bosubr */
+    48, /* bosubi */
+    16, /* bosubr_u */
+    48, /* bosubi_u */
+    16, /* bxsubr */
+    48, /* bxsubi */
+    16, /* bxsubr_u */
+    48, /* bxsubi_u */
     8,	/* jmpr */
     4,	/* jmpi */
     28, /* callr */
@@ -1696,9 +1696,9 @@
     8,	/* qrshi */
     56, /* qrshr_u */
     8,	/* qrshi_u */
-    72, /* unldr */
+    96, /* unldr */
     64, /* unldi */
-    72, /* unldr_u */
+    96, /* unldr_u */
     64, /* unldi_u */
     168,	/* unstr */
     108,	/* unsti */
@@ -1723,9 +1723,9 @@
     4,	/* fnmsr_d */
     0,	/* fnmsi_d */
     4,	/* hmulr */
-    24,	/* hmuli */
+    36,	/* hmuli */
     4,	/* hmulr_u */
-    24,	/* hmuli_u */
+    36,	/* hmuli_u */
     8,	/* ldxbr_c */
     8,	/* ldxbi_c */
     12, /* ldxar_c */
@@ -1838,42 +1838,42 @@
     8,	/* va_arg_d */
     0,	/* va_end */
     4,	/* addr */
-    28, /* addi */
+    36, /* addi */
     4,	/* addcr */
-    28, /* addci */
+    36, /* addci */
     4,	/* addxr */
-    8,	/* addxi */
+    36, /* addxi */
     4,	/* subr */
-    28, /* subi */
+    36, /* subi */
     4,	/* subcr */
-    28, /* subci */
+    36, /* subci */
     4,	/* subxr */
-    8,	/* subxi */
+    36, /* subxi */
     44, /* rsbi */
     4,	/* mulr */
-    28, /* muli */
-    12, /* qmulr */
-    28, /* qmuli */
-    12, /* qmulr_u */
-    28, /* qmuli_u */
+    36, /* muli */
+    20, /* qmulr */
+    44, /* qmuli */
+    20, /* qmulr_u */
+    44, /* qmuli_u */
     4,	/* divr */
-    28, /* divi */
+    36, /* divi */
     4,	/* divr_u */
-    28, /* divi_u */
-    20, /* qdivr */
-    16, /* qdivi */
-    20, /* qdivr_u */
-    16, /* qdivi_u */
-    12, /* remr */
-    36, /* remi */
-    12, /* remr_u */
-    36, /* remi_u */
+    36, /* divi_u */
+    36, /* qdivr */
+    68, /* qdivi */
+    36, /* qdivr_u */
+    68, /* qdivi_u */
+    20, /* remr */
+    52, /* remi */
+    20, /* remr_u */
+    52, /* remi_u */
     4,	/* andr */
-    28, /* andi */
+    44, /* andi */
     4,	/* orr */
-    28, /* ori */
+    36, /* ori */
     4,	/* xorr */
-    28, /* xori */
+    36, /* xori */
     4,	/* lshr */
     4,	/* lshi */
     4,	/* rshr */
@@ -1885,25 +1885,25 @@
     4,	/* comr */
     4,	/* comi */
     12, /* ltr */
-    12, /* lti */
+    44, /* lti */
     12, /* ltr_u */
-    16, /* lti_u */
+    44, /* lti_u */
     16, /* ler */
-    16, /* lei */
+    48, /* lei */
     16, /* ler_u */
-    16, /* lei_u */
+    48, /* lei_u */
     12, /* eqr */
-    12, /* eqi */
+    44, /* eqi */
     16, /* ger */
-    16, /* gei */
+    48, /* gei */
     16, /* ger_u */
-    16, /* gei_u */
+    48, /* gei_u */
     12, /* gtr */
-    12, /* gti */
+    44, /* gti */
     12, /* gtr_u */
-    12, /* gti_u */
+    44, /* gti_u */
     16, /* ner */
-    16, /* nei */
+    48, /* nei */
     4,	/* movr */
     36, /* movi */
     12, /* movnr */
@@ -1921,8 +1921,8 @@
     4,	/* extr_i */
     4,	/* exti_i */
     4,	/* extr_ui */
-    16, /* exti_ui */
-    8,	/* bswapr_us */
+    24, /* exti_ui */
+    16, /* bswapr_us */
     4,	/* bswapi_us */
     16, /* bswapr_ui */
     8,	/* bswapi_ui */
@@ -1935,89 +1935,89 @@
     44, /* htonr_ul */
     36, /* htoni_ul */
     8,	/* ldr_c */
-    28, /* ldi_c */
+    40, /* ldi_c */
     4,	/* ldr_uc */
-    24, /* ldi_uc */
+    36, /* ldi_uc */
     8,	/* ldr_s */
-    28, /* ldi_s */
+    40, /* ldi_s */
     4,	/* ldr_us */
-    24, /* ldi_us */
+    36, /* ldi_us */
     8,	/* ldr_i */
-    28, /* ldi_i */
+    40, /* ldi_i */
     4,	/* ldr_ui */
-    24, /* ldi_ui */
+    36, /* ldi_ui */
     4,	/* ldr_l */
-    24, /* ldi_l */
+    36, /* ldi_l */
     8,	/* ldxr_c */
-    16, /* ldxi_c */
+    40, /* ldxi_c */
     4,	/* ldxr_uc */
-    12, /* ldxi_uc */
+    36, /* ldxi_uc */
     8,	/* ldxr_s */
-    16, /* ldxi_s */
+    40, /* ldxi_s */
     4,	/* ldxr_us */
-    12, /* ldxi_us */
+    36, /* ldxi_us */
     8,	/* ldxr_i */
-    16, /* ldxi_i */
+    40, /* ldxi_i */
     4,	/* ldxr_ui */
-    12, /* ldxi_ui */
+    40, /* ldxi_ui */
     4,	/* ldxr_l */
-    12, /* ldxi_l */
+    36, /* ldxi_l */
     4,	/* str_c */
-    24, /* sti_c */
+    36, /* sti_c */
     4,	/* str_s */
-    24, /* sti_s */
+    36, /* sti_s */
     4,	/* str_i */
-    24, /* sti_i */
+    36, /* sti_i */
     4,	/* str_l */
-    24, /* sti_l */
+    36, /* sti_l */
     4,	/* stxr_c */
-    12, /* stxi_c */
+    36, /* stxi_c */
     4,	/* stxr_s */
-    12, /* stxi_s */
+    36, /* stxi_s */
     4,	/* stxr_i */
-    12, /* stxi_i */
+    36, /* stxi_i */
     4,	/* stxr_l */
-    12, /* stxi_l */
-    8,	/* bltr */
-    8,	/* blti */
-    8,	/* bltr_u */
-    12, /* blti_u */
-    8,	/* bler */
-    8,	/* blei */
-    8,	/* bler_u */
-    12, /* blei_u */
-    8,	/* beqr */
-    44, /* beqi */
-    8,	/* bger */
-    8,	/* bgei */
-    8,	/* bger_u */
-    8,	/* bgei_u */
-    8,	/* bgtr */
-    8,	/* bgti */
-    8,	/* bgtr_u */
-    8,	/* bgti_u */
-    8,	/* bner */
-    44, /* bnei */
-    12, /* bmsr */
-    12, /* bmsi */
-    12, /* bmcr */
-    12, /* bmci */
-    12, /* boaddr */
-    16, /* boaddi */
-    12, /* boaddr_u */
-    12, /* boaddi_u */
-    12, /* bxaddr */
-    16, /* bxaddi */
-    12, /* bxaddr_u */
-    12, /* bxaddi_u */
-    12, /* bosubr */
-    16, /* bosubi */
-    12, /* bosubr_u */
-    16, /* bosubi_u */
-    12, /* bxsubr */
-    16, /* bxsubi */
-    12, /* bxsubr_u */
-    16, /* bxsubi_u */
+    36, /* stxi_l */
+    12, /* bltr */
+    48, /* blti */
+    12, /* bltr_u */
+    48, /* blti_u */
+    12, /* bler */
+    48, /* blei */
+    12, /* bler_u */
+    48, /* blei_u */
+    12, /* beqr */
+    48, /* beqi */
+    12, /* bger */
+    48, /* bgei */
+    12, /* bger_u */
+    48, /* bgei_u */
+    12, /* bgtr */
+    48, /* bgti */
+    12, /* bgtr_u */
+    48, /* bgti_u */
+    12, /* bner */
+    48, /* bnei */
+    24, /* bmsr */
+    64, /* bmsi */
+    24, /* bmcr */
+    64, /* bmci */
+    16, /* boaddr */
+    48, /* boaddi */
+    16, /* boaddr_u */
+    48, /* boaddi_u */
+    16, /* bxaddr */
+    48, /* bxaddi */
+    16, /* bxaddr_u */
+    48, /* bxaddi_u */
+    16, /* bosubr */
+    48, /* bosubi */
+    16, /* bosubr_u */
+    48, /* bosubi_u */
+    16, /* bxsubr */
+    48, /* bxsubi */
+    16, /* bxsubr_u */
+    48, /* bxsubi_u */
     8,	/* jmpr */
     4,	/* jmpi */
     12, /* callr */
@@ -2292,9 +2292,9 @@
     8,	/* qrshi */
     56, /* qrshr_u */
     8,	/* qrshi_u */
-    76, /* unldr */
+    96, /* unldr */
     68, /* unldi */
-    76, /* unldr_u */
+    96, /* unldr_u */
     68, /* unldi_u */
     168,	/* unstr */
     108,	/* unsti */
@@ -2319,9 +2319,9 @@
     4,	/* fnmsr_d */
     0,	/* fnmsi_d */
     4,	/* hmulr */
-    24,	/* hmuli */
+    36,	/* hmuli */
     4,	/* hmulr_u */
-    24,	/* hmuli_u */
+    36,	/* hmuli_u */
     8,	/* ldxbr_c */
     8,	/* ldxbi_c */
     12, /* ldxar_c */

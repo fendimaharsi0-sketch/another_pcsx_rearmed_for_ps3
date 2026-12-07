@@ -165,14 +165,14 @@ static int psxMemInitMap(void)
 	psxRegs.ptrs.psxM = ptr;
 	psxRegs.ptrs.psxP = ptr + 0x200000;
 
-	ptr = psxMap(0x1f800000, 0x10000, 0, MAP_TAG_OTHER);
+	ptr = psxMap(0x1f800000, 0x10008, 0, MAP_TAG_OTHER);
 	if (ptr == MAP_FAILED) {
 		SysMessage("Error allocating psxH");
 		return -1;
 	}
 	psxRegs.ptrs.psxH = ptr;
 
-	ptr = psxMap(0x1fc00000, 0x80000, 0, MAP_TAG_OTHER);
+	ptr = psxMap(0x1fc00000, 0x80008, 0, MAP_TAG_OTHER);
 	if (ptr == MAP_FAILED) {
 		SysMessage("Error allocating psxR");
 		return -1;
@@ -185,8 +185,8 @@ static int psxMemInitMap(void)
 static void psxMemFreeMap(void)
 {
 	if (psxRegs.ptrs.psxM) psxUnmap(psxRegs.ptrs.psxM, 0x00210000, MAP_TAG_RAM);
-	if (psxRegs.ptrs.psxH) psxUnmap(psxRegs.ptrs.psxH, 0x10000, MAP_TAG_OTHER);
-	if (psxRegs.ptrs.psxR) psxUnmap(psxRegs.ptrs.psxR, 0x80000, MAP_TAG_OTHER);
+	if (psxRegs.ptrs.psxH) psxUnmap(psxRegs.ptrs.psxH, 0x10008, MAP_TAG_OTHER);
+	if (psxRegs.ptrs.psxR) psxUnmap(psxRegs.ptrs.psxR, 0x80008, MAP_TAG_OTHER);
 	psxRegs.ptrs.psxM = psxRegs.ptrs.psxH = psxRegs.ptrs.psxR = NULL;
 	psxRegs.ptrs.psxP = NULL;
 }
