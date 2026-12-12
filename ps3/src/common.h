@@ -36,7 +36,7 @@ void watchdog_frame(void);      /* called once per presented frame */
 
 /* ---- config.c ---- */
 enum { FILTER_SHARP = 0, FILTER_SMOOTH, FILTER_FXAA, FILTER_FXAA_SPU, FILTER_SHARP_BILINEAR, FILTER_CRT,
-       FILTER_CRT_FLAT, FILTER_SCANLINES, FILTER_LCD, FILTER_DEDITHER, FILTER_SHARPEN, FILTER_COUNT };   /* settings files: append only */
+       FILTER_CRT_FLAT, FILTER_SCANLINES, FILTER_LCD, FILTER_DEDITHER, FILTER_SHARPEN, FILTER_CRT_CURVE_LITE, FILTER_CRT_FLAT_LITE, FILTER_COUNT };   /* settings files: append only */
 /* the Colour setting: a colour matrix on the finished picture (settings files: append only) */
 enum { COLOUR_NORMAL = 0, COLOUR_VIVID, COLOUR_GREY, COLOUR_SEPIA, COLOUR_PROTAN, COLOUR_DEUTAN, COLOUR_TRITAN, COLOUR_COUNT };
 /* picture shape on the TV; the zoom modes keep the 4:3 proportions and crop the
