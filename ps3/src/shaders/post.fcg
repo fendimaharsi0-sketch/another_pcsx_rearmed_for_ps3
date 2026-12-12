@@ -1,7 +1,9 @@
 /* Picture filters that work on the finished game picture in the one pass that
    scales it to the screen (the sampler is bilinear), one program per -DPOST:
    1 CRT, 2 CRT-Flat (no curvature), 3 scanlines, 4 LCD grid, 5 composite
-   (de-dither), 6 sharpen (CAS). Every one ends with the Colour setting's matrix.
+   (de-dither), 6 sharpen (CAS), 7 CRT-Curve Lite, 8 CRT-Flat Lite (the cheaper
+   zfast method, curved and flat). Every one ends with the Colour setting's
+   matrix.
    uv: picture texture coordinate; px: the size of one PS1 pixel in texture
    coordinates (sharpen: of one texture texel), so lines and cells are PS1 pixels at
    any RSX scale and in the software renderer; pic: 0..1 across the shown picture;
@@ -9,7 +11,7 @@
    result is one multiply-add on the whole colour: three dot products would write
    the colour output one channel at a time, which cgcomp gets wrong, see
    tools/fpcheck.py); wpos: the screen pixel.
-   CRT: curvature (the picture bent like a tube, black outside, soft edge);
+   CRT: curvature (the picture bent like a tube, black outside, rounded corners);
    scanlines (each PS1 line a beam that is wider for brighter colours, dark gaps
    between them; 480-line interlaced modes, whose lines are too fine for the screen,
    get one per two lines); an aperture grille (every third screen pixel column
@@ -24,28 +26,99 @@ float3 colour(float3 c, float4 m0, float4 m1, float4 m2)
     return saturate(m0.xyz * c.r + m1.xyz * c.g + m2.xyz * c.b);
 }
 
+#if POST <= 3
+/* Scanline beam weight exp2(-0.85 d^2 / bw^2) * taper, d the distance from
+   the line centre in lines, bw the beam width lerp'ed from the line colour
+   (CRT 0.24..0.45, scanlines alone 0.30..0.50), evaluated without SFU ops:
+   g(col) = 0.85/(4 bw^2) as a degree-5 polynomial in col, then
+   exp2(-t) = h(t/4)^4 with h a cubic fit on [0,2]. Combined max error
+   0.0007 against the exact exp2 form; replaces six exp2 and six reciprocal
+   SFU ops per pixel (the CRT pass's bottleneck at 1080p) with plain ALU. */
+float3 beam_sl(float d, float3 col)
+{
+#if POST == 3
+    float3 g = ((((-0.28596728f * col + 1.18412300f) * col - 2.31305678f) * col
+                 + 3.04230526f) * col - 3.13845671f) * col + 2.36089409f;
+#else
+    float3 g = ((((-1.10185975f * col + 4.22812740f) * col - 7.28754973f) * col
+                 + 7.92932414f) * col - 6.40755145f) * col + 3.68816556f;
+#endif
+    float3 u = (d * d) * g;
+    float3 h = 1.0f + u * (-0.69043029f + u * (0.22596656f - 0.03514531f * u));
+    h *= h;
+    h *= h;
+    return h * saturate((1.0f - d) * 2.5f);
+}
+#endif
+
 float4 main(float2 uv : TEXCOORD0, float2 px : TEXCOORD1, float2 pic : TEXCOORD4,
             float4 m0 : TEXCOORD5, float4 m1 : TEXCOORD6, float4 m2 : TEXCOORD7, float4 wpos : WPOS,
             uniform sampler2D tex) : COLOR
 {
     float3 o;
     float edge = 1.0f;
-#if POST <= 3
+#if POST <= 3 || POST >= 7
     /* texture coordinates per picture unit (picture and texture are both linear in
        the screen position); clamp scanline taps inside the active picture */
     float2 span = float2(ddx(uv.x) / ddx(pic.x), ddy(uv.y) / ddy(pic.y));
     float v_min = uv.y - pic.y * span.y + 0.5f * px.y;
     float v_max = max(v_min, v_min + span.y - px.y);
-#if POST == 1
+#if POST == 1 || POST == 7
     float2 c = pic * 2.0f - 1.0f;
-    float2 w = c * (1.0f + c.yx * c.yx * float2(0.04f, 0.06f));   /* curvature: x, y */
+    /* curvature x, y: Lottes warp as in zfast_crt_composite advance
+       (CURVATURE 0.03, y at 0.75x): a gentler bulge, bent more across
+       than down */
+    float2 w = c * (1.0f + c.yx * c.yx * float2(0.03f, 0.0225f));
     float2 wc = clamp(w, -1.0f, 1.0f);
     uv += (wc - c) * 0.5f * span;
-    /* black outside the bent picture, with an edge about 2 screen pixels soft */
-    float2 e = saturate((1.0f - abs(w)) * 400.0f);
-    edge = e.x * e.y;
+    /* rounded corners (Lottes, CORNER 4 in the reference): black where both
+       warped axes near the edge, anti-aliased over about one input line
+       (span.y / px.y is the picture height in PS1 lines) */
+    float2 w2 = saturate(w * w);
+    float corner = (1.0f - (1.0f - w2.x) * (1.0f - w2.y)) * 1.002f;
+    edge = saturate((1.0f - corner) * (span.y / px.y));
 #endif
     float2 p = uv / px;                                         /* PS1 pixels */
+#if POST >= 7
+    /* CRT-Curve Lite, the zfast method: Quilez remap on both axes, the y fraction
+       sharpened further, one sample point; scanlines are a sin() overlay in
+       source-line space whose depth bright pixels dial down (beam dilation
+       as contrast, scan 0.4 and dilation 0.4, the zfast_crt_composite
+       advance defaults: the scanlines thin on bright pixels but keep a
+       residual even at white, where a dilation of 1.0 closed them fully
+       and faded too easily in hardware testing; phase puts the peak on
+       the line centre and the trough in the gap, where the reference
+       sin((p.y+0.5)2pi) sits a quarter line off). No line integration
+       and no scan fade, which is what makes it lite -- and why the normal
+       CRT keeps the dual-line beam: the overlay can moire at non-integer
+       scales. Gain 1.94 maps the reference's brightness (BRIGHT_BOOST 1.1
+       over its 1.45..1.05 highlight curve) into this pipeline's linear
+       gain slot: simulated uniform-grey phase averages then track the
+       reference defaults within a few percent, trough at white included. */
+    float cx = floor(p.x - 0.5f) + 0.5f;
+    float fx = p.x - cx;
+    fx = fx * fx * (3.0f - 2.0f * fx);
+    float cy = floor(p.y - 0.5f) + 0.5f;
+    float fy = p.y - cy;
+    fy = fy * fy * (3.0f - 2.0f * fy);
+    fy *= fy * fy;
+    float3 col = tex2D(tex, float2((cx + fx) * px.x,
+                                   clamp((cy + fy) * px.y, v_min, v_max))).rgb;
+    float3 lin = col * col;
+    float luma_beam = max(lin.r, max(lin.g, lin.b));
+    float eff_scan = 0.4f * saturate(1.0f - luma_beam * 0.4f);
+    lin *= eff_scan * sin((p.y - 0.25f) * 6.2831853f) + (1.0f - eff_scan);
+    float k = floor(frac(floor(wpos.x) * (1.0f / 3.0f) + 0.1f) * 3.0f);
+    float3 mask = lerp(float3(0.7f, 0.7f, 0.7f), float3(1.0f, 1.0f, 1.0f), (float3)(float3(0.0f, 1.0f, 2.0f) == k));
+    o = sqrt(min(lin * mask * 1.94f, 1.0f));
+#else
+    /* Quilez remap across the picture: the sample point lingers at PS1 pixel
+       centres and crosses borders quickly, so pixels stay crisp without
+       texel shimmer at non-integer scales (plain bilinear was soft) */
+    float cx = floor(p.x - 0.5f) + 0.5f;
+    float fx = p.x - cx;
+    fx = fx * fx * (3.0f - 2.0f * fx);
+    float sx = (cx + fx) * px.x;
     float line_rate = abs(ddx(p.y)) + abs(ddy(p.y));            /* input lines per screen pixel */
     float mf = saturate((line_rate - 0.45f) * (1.0f / 0.45f));
     float scan_fade = 1.0f - mf * mf * (3.0f - 2.0f * mf);
@@ -53,27 +126,24 @@ float4 main(float2 uv : TEXCOORD0, float2 px : TEXCOORD1, float2 pic : TEXCOORD4
        brightness & contrast while eliminating line-boundary stepping/shimmer */
     float y0 = floor(p.y - 0.5f) + 0.5f, y1 = y0 + 1.0f;
     float d0 = saturate(p.y - y0), d1 = 1.0f - d0;
-    float3 col0 = tex2D(tex, float2(uv.x, clamp(y0 * px.y, v_min, v_max))).rgb;
-    float3 col1 = tex2D(tex, float2(uv.x, clamp(y1 * px.y, v_min, v_max))).rgb;
+    float3 col0 = tex2D(tex, float2(sx, clamp(y0 * px.y, v_min, v_max))).rgb;
+    float3 col1 = tex2D(tex, float2(sx, clamp(y1 * px.y, v_min, v_max))).rgb;
 #if POST == 3
     /* scanlines alone: wider beams (lighter gaps), no mask */
-    float3 bw0 = lerp(float3(0.3f, 0.3f, 0.3f), float3(0.5f, 0.5f, 0.5f), col0);
-    float3 bw1 = lerp(float3(0.3f, 0.3f, 0.3f), float3(0.5f, 0.5f, 0.5f), col1);
-    float3 sl0 = exp2(-(d0 * d0) / (bw0 * bw0) * 0.85f) * saturate((1.0f - d0) * 2.5f);
-    float3 sl1 = exp2(-(d1 * d1) / (bw1 * bw1) * 0.85f) * saturate((1.0f - d1) * 2.5f);
+    float3 sl0 = beam_sl(d0, col0);
+    float3 sl1 = beam_sl(d1, col1);
     float3 beam = col0 * col0 * sl0 + col1 * col1 * sl1;
     float3 flat = (col0 * col0 + col1 * col1) * 0.38f;
     o = sqrt(min(lerp(flat, beam, scan_fade) * 1.3f, 1.0f));
 #else
-    float3 bw0 = lerp(float3(0.24f, 0.24f, 0.24f), float3(0.45f, 0.45f, 0.45f), col0);   /* beam width */
-    float3 bw1 = lerp(float3(0.24f, 0.24f, 0.24f), float3(0.45f, 0.45f, 0.45f), col1);
-    float3 sl0 = exp2(-(d0 * d0) / (bw0 * bw0) * 0.85f) * saturate((1.0f - d0) * 2.5f);
-    float3 sl1 = exp2(-(d1 * d1) / (bw1 * bw1) * 0.85f) * saturate((1.0f - d1) * 2.5f);
+    float3 sl0 = beam_sl(d0, col0);   /* beam width from line colour, see beam_sl */
+    float3 sl1 = beam_sl(d1, col1);
     float3 beam = col0 * col0 * sl0 + col1 * col1 * sl1;
     float3 flat = (col0 * col0 + col1 * col1) * 0.38f;
     float k = floor(frac(floor(wpos.x) * (1.0f / 3.0f) + 0.1f) * 3.0f);
     float3 mask = lerp(float3(0.7f, 0.7f, 0.7f), float3(1.0f, 1.0f, 1.0f), (float3)(float3(0.0f, 1.0f, 2.0f) == k));
     o = sqrt(min(lerp(flat, beam, scan_fade) * mask * 1.7f, 1.0f));
+#endif
 #endif
 #elif POST == 4
     /* LCD grid: a thin dark line around every PS1 pixel, about one screen pixel wide */

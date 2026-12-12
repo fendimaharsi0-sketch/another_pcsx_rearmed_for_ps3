@@ -70,8 +70,8 @@ static u32 *ovl; static u32 ovl_off; static int ovl_full_flush = 1;
 static rsxVertexProgram *vp; static void *vp_ucode;
 static rsxFragmentProgram *fp_blit, *fp_fxaa, *fp_blitd, *fp_fxaad, *fp_color, *fp_colord, *fp_sharp, *fp_sharpd;
 /* + with the Colour setting's matrix (blit, blitd, sharp, sharpd), and the picture
-   filters of post.fcg (POST_* - 1; quad_clip prog bits 8..10) */
-enum { POST_CRT = 1, POST_CRT_FLAT, POST_SCANLINES, POST_LCD, POST_DEDITHER, POST_SHARPEN, POST_N = POST_SHARPEN };
+   filters of post.fcg (POST_* - 1; quad_clip prog bits 8..11) */
+enum { POST_CRT = 1, POST_CRT_FLAT, POST_SCANLINES, POST_LCD, POST_DEDITHER, POST_SHARPEN, POST_CRT_CURVE_LITE, POST_CRT_FLAT_LITE, POST_N = POST_CRT_FLAT_LITE };
 static rsxFragmentProgram *fp_col[4], *fp_post[POST_N];
 static u32 fp_col_off[4], fp_post_off[POST_N];
 static float cmat[3][4];   /* the Colour setting's matrix, by columns (colour_matrix) */
@@ -232,7 +232,7 @@ int video_init(void)
     }
     {   /* the Colour variants and the picture filters: the plain copy's sampler */
         static const unsigned char *col[4] = { blitc_fpo, blitdc_fpo, sharpc_fpo, sharpdc_fpo };
-        static const unsigned char *post[POST_N] = { post1_fpo, post2_fpo, post3_fpo, post4_fpo, post5_fpo, post6_fpo };
+        static const unsigned char *post[POST_N] = { post1_fpo, post2_fpo, post3_fpo, post4_fpo, post5_fpo, post6_fpo, post7_fpo, post8_fpo };
         u32 u; int i;
         for (i = 0; i < 4 + POST_N; i++) {
             rsxFragmentProgram **f = i < 4 ? &fp_col[i] : &fp_post[i - 4];
@@ -545,14 +545,14 @@ void video_redraw_quick(int on) { quick = on; }
    the sharp pass runs into the FX buffer first), bit 4 the Colour setting's
    matrix (cmat; not
    with FXAA; the colour correction programs always apply the matrix they are
-   given, the identity without this bit), bits 8..10 a picture filter of
+   given, the identity without this bit), bits 8..11 a picture filter of
    post.fcg (POST_*, alone: tx, ty are the size of a PS1 pixel, sharpen: of a
    texel; the "native" coordinates 0..1 across the picture; always with the
    matrix) */
 static void quad_clip(float X0, float Y0, float X1, float Y1, float u0, float v0, float u1, float v1,
                       float tx, float ty, int prog)
 {
-    int fxaa = prog & 1, dith = (prog & 2) != 0, sharp = (prog & 8) != 0, post = (prog >> 8) & 7;
+    int fxaa = prog & 1, dith = (prog & 2) != 0, sharp = (prog & 8) != 0, post = (prog >> 8) & 15;
     int col = (prog & 16) || post;
     float n0 = u0 * dith_nw, n1 = u1 * dith_nw, m0 = v0 * dith_nh, m1 = v1 * dith_nh;
     static const float ident[3][4] = { { 1.f, 0.f, 0.f, 0.f }, { 0.f, 1.f, 0.f, 0.f }, { 0.f, 0.f, 1.f, 0.f } };
@@ -1028,11 +1028,13 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
            correction alone runs, as before */
         int post = cfg.filter == FILTER_CRT ? POST_CRT : cfg.filter == FILTER_CRT_FLAT ? POST_CRT_FLAT :
                    cfg.filter == FILTER_SCANLINES ? POST_SCANLINES : cfg.filter == FILTER_LCD ? POST_LCD :
-                   cfg.filter == FILTER_DEDITHER ? POST_DEDITHER : cfg.filter == FILTER_SHARPEN ? POST_SHARPEN : 0;
+                   cfg.filter == FILTER_DEDITHER ? POST_DEDITHER : cfg.filter == FILTER_SHARPEN ? POST_SHARPEN :
+                   cfg.filter == FILTER_CRT_CURVE_LITE ? POST_CRT_CURVE_LITE :
+                   cfg.filter == FILTER_CRT_FLAT_LITE ? POST_CRT_FLAT_LITE : 0;
         if (post && !quick) {
             /* PS1 pixels per texture unit: the RSX renderer's picture (video_set_dither),
                or the software renderer's frame itself; sharpen works on texels.
-               For CRT / Scanlines, keep scanline density consistent across SPU 1.5x/2x
+               For CRT / CRT-Curve Lite / Scanlines, keep scanline density consistent across SPU 1.5x/2x
                and 480i/512i interlaced inputs (bilinear taps blend 2-line pairs). */
             float nw = loc == GCM_LOCATION_RSX ? dith_nw : (float)tw, nh = loc == GCM_LOCATION_RSX ? dith_nh : (float)th;
             if (post != POST_SHARPEN) {
@@ -1040,7 +1042,7 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
                 if (loc == GCM_LOCATION_CELL && cfg_spu_hr() == 2 && pic_h > 288.f && pic_h <= 420.f) {
                     nw *= (2.f / 3.f); nh *= (2.f / 3.f); pic_h *= (2.f / 3.f);
                 }
-                if (post <= POST_SCANLINES) {
+                if (post <= POST_SCANLINES || post >= POST_CRT_CURVE_LITE) {
                     while (pic_h > 288.f) { nh *= 0.5f; pic_h *= 0.5f; }
                 }
             } else { nw = (float)tw; nh = (float)th; }

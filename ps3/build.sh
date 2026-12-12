@@ -77,8 +77,8 @@ for v in "blit 0 0 0 0 blit" "blit 1 0 0 0 blitd" "blit 0 0 1 0 sharp" "blit 1 0
   cpp -P -DDITHER=$2 -DFXAA_FLOAT=$3 -DSHARP=$4 -DCMAT=$5 -Isrc/shaders src/shaders/$1.fcg >"$GEN/$6.fcg"
   fpc "$GEN/$6.fcg" "$GEN/$6.fpo"
 done
-# the picture filters of post.fcg: CRT, CRT flat, scanlines, LCD grid, composite, sharpen
-for p in 1 2 3 4 5 6; do
+# the picture filters of post.fcg: CRT, CRT flat, scanlines, LCD grid, composite, sharpen, CRT lite, CRT flat lite
+for p in 1 2 3 4 5 6 7 8; do
   cpp -P -DPOST=$p src/shaders/post.fcg >"$GEN/post$p.fcg"
   fpc "$GEN/post$p.fcg" "$GEN/post$p.fpo" -Wcg,-nofastprecision
 done
@@ -89,7 +89,7 @@ done
     c_array "$GEN/blitd.fpo" blitd_fpo
     c_array "$GEN/sharp.fpo" sharp_fpo
     c_array "$GEN/sharpd.fpo" sharpd_fpo
-    for n in blitc blitdc sharpc sharpdc post1 post2 post3 post4 post5 post6; do c_array "$GEN/$n.fpo" ${n}_fpo; done
+    for n in blitc blitdc sharpc sharpdc post1 post2 post3 post4 post5 post6 post7 post8; do c_array "$GEN/$n.fpo" ${n}_fpo; done
     c_array "$GEN/fxaad.fpo" fxaad_fpo
     c_array "$GEN/fxaaf.fpo" fxaaf_fpo
     c_array "$GEN/fxaafd.fpo" fxaafd_fpo
