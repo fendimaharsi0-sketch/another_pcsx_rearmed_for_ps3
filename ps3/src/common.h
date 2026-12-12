@@ -236,6 +236,7 @@ void cheat_apply_saved(int include_manual);  /* reset + feed enabled codes from 
 void cheat_reset_all(void);                  /* clear all fed codes + pending manual disables */
 void cheat_post_frame(void);                 /* disable manual codes after their first emulated frame */
 int cheat_enabled_count(void);               /* codes currently fed to the engine */
+int cheat_db_path(const char *serial, char *out, size_t n);  /* cheat file for a serial: user file (PSXISO/cheats) wins over the bundled database, whole-file, no merge; 1 = user file, 0 = bundled */
 /* Disk control (stored from env_cb, ext preferred, base as fallback):
    the Swap disc picker reads the playlist through these and swaps with
    one eject -> change -> close cycle per call. */

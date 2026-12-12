@@ -957,6 +957,29 @@ void cheat_reset_all(void)
 
 int cheat_enabled_count(void) { return cheat_n_enabled; }
 
+/* User cheat files win over the bundled database, whole-file, no merge:
+   the first existing <serial>.cht in the PSXISO/cheats folders (next to
+   the games, outside the app folder, so installs never overwrite them)
+   is the only file loaded for that serial. No user file: the bundled
+   database, exactly as before. */
+int cheat_db_path(const char *serial, char *out, size_t n)
+{
+    static const char * const user_dirs[] = {
+        "/dev_hdd0/PSXISO/cheats",
+        "/dev_usb000/PSXISO/cheats",
+        "/dev_usb001/PSXISO/cheats",
+    };
+    size_t i;
+    for (i = 0; i < sizeof user_dirs / sizeof user_dirs[0]; i++) {
+        FILE *f;
+        snprintf(out, n, "%s/%s.cht", user_dirs[i], serial);
+        f = fopen(out, "rb");
+        if (f) { fclose(f); return 1; }
+    }
+    snprintf(out, n, APP_DIR "/cheats/%s.cht", serial);
+    return 0;
+}
+
 void cheat_apply_saved(int include_manual)
 {
     char dbpath[1200], stpath[1200], serial[32];
@@ -968,7 +991,8 @@ void cheat_apply_saved(int include_manual)
     if (!cfg.cheat_enable || app_game_is_bios()) return;
     cht_dashed_serial(hooks_game_serial(), serial, sizeof serial);
     if (!serial[0]) return;
-    snprintf(dbpath, sizeof dbpath, APP_DIR "/cheats/%s.cht", serial);
+    if (cheat_db_path(serial, dbpath, sizeof dbpath))
+        logf_("cheat: using user cheat file %s\n", dbpath);
     if (cht_db_load(dbpath, &db) != 0) return;
     snprintf(stpath, sizeof stpath, APP_DIR "/configs/%s.cheats", serial);
     cht_state_load(stpath, &st, &nst);   /* missing file: nothing enabled */

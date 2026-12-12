@@ -2314,7 +2314,8 @@ extern void game_settings_changed(void);
 
 /* ---------------- cheats: full-screen selection ----------------
  * The pause quick menu is only the entry point: this screen lists one
- * game's codes (the bundled database file for its serial), paged like the
+ * game's codes (its cheat file: a user file in PSXISO/cheats wins over
+ * the bundled database, whole-file, no merge), paged like the
  * game list, so even a thousand-entry list (FFIX) fits. Checkboxes are
  * ASCII "[X]"/"[ ]": the overlay font has no glyphs.
  * Toggles only change the pending selection. Circle (back) commits, like
@@ -2342,12 +2343,12 @@ static int cheat_screen(void)
         vmc_message("Cheats", "No disc serial", "Cheats need a disc serial to look up.", NULL);
         return 0;
     }
-    snprintf(dbpath, sizeof dbpath, APP_DIR "/cheats/%s.cht", serial);
+    cheat_db_path(serial, dbpath, sizeof dbpath);
     snprintf(stpath, sizeof stpath, APP_DIR "/configs/%s.cheats", serial);
     if (cht_db_load(dbpath, &db) != 0) {
         char a[128];
         snprintf(a, sizeof a, "No cheat database file for %s.", serial);
-        vmc_message("Cheats", "No cheats for this game", a, "The bundled database has no file for this serial.");
+        vmc_message("Cheats", "No cheats for this game", a, "No user cheat file (PSXISO/cheats) or bundled file for this serial.");
         return 0;
     }
     cht_state_load(stpath, &st, &nst);   /* missing file: nothing enabled */
