@@ -569,6 +569,7 @@ extern uint64_t cdra_prof_ticks;
 extern unsigned int cdra_prof_reads;
 extern void lightrec_debug_counts(u32 *c, u64 *t) __attribute__((weak));
 extern int lightrec_debug_ccalls(u32 *out) __attribute__((weak));   /* core, deps/lightrec/lightrec.c */
+extern void dynarec_retry_tick(int speed_percent, int dynarec_active) __attribute__((weak));   /* core, libpcsxcore/database.c: per-game dynarec-retry watchdog, fed once a second */
 extern void hwr_rsx_sync_stats(unsigned *n, uint64_t *ticks);
 extern unsigned long long jit_mem_ticks, jit_mem_bytes;
 extern unsigned int jit_mem_calls;
@@ -1328,6 +1329,13 @@ static void run_game(const char *path)
             fps_shown = fps_frames * 1e6 / (double)(now - fps_t0);
             speed_shown = speed_runs * 1e6 / (double)(now - fps_t0) / core_fps * 100.0;
             fps_frames = 0; speed_runs = 0; fps_t0 = now;
+            /* Feed the core's per-game dynarec-retry watchdog (database.c):
+               it only arms for games in its table (CTR) and restarts
+               Lightrec if speed stays under 50% for 3 s under Dynarec.
+               Once a second, after retro_run returned: between slices,
+               the same safe point as the live CPU switch. */
+            if (dynarec_retry_tick)
+                dynarec_retry_tick((int)speed_shown, cfg.dynarec);
             if (++secs % 10 == 0) {
                 double n = emu_runs ? emu_runs : 1;
                 double gpu_ms = (gpulib_prof_ticks[0] - prof0[0]) * tb_ms / n, spu_ms = (gpulib_prof_ticks[1] - prof0[1]) * tb_ms / n;

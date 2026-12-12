@@ -13,6 +13,10 @@
 
 u32 lightrec_hacks;
 
+/* dynarec-retry watchdog state (see dynarec_retry_db / dynarec_retry_tick) */
+static int dynarec_retry_armed;
+static unsigned dynarec_retry_slow_secs, dynarec_retry_attempts;
+
 static const char * const MemorycardHack_db[] =
 {
 	/* Lifeforce Tenka, also known as Codename Tenka */
@@ -227,6 +231,15 @@ static const char * const lightrec_hack_db[] =
 	"SLUS00152",
 };
 
+static const char * const dynarec_retry_db[] =
+{
+	/* Crash Team Racing (USA/Europe) / Crash Bandicoot Racing (Japan) -
+	   the first Lightrec compile can wedge: the race hot loop stays on
+	   generic memory calls and speed sticks under 50% until Lightrec
+	   is restarted (dynarec_retry_tick) */
+	"SCUS94426", "SCES02105", "SCPS10118",
+};
+
 /* Function for automatic patching according to GameID. */
 void Apply_Hacks_Cdrom(void)
 {
@@ -313,6 +326,50 @@ void Apply_Hacks_Cdrom(void)
 		if (lightrec_hacks)
 			SysPrintf("using lightrec_hacks: 0x%x\n", lightrec_hacks);
 	}
+
+	dynarec_retry_armed = 0;
+	dynarec_retry_slow_secs = 0;
+	dynarec_retry_attempts = 0;
+	for (i = 0; i < ARRAY_SIZE(dynarec_retry_db); i++)
+		if (strcmp(dynarec_retry_db[i], CdromId) == 0) {
+			dynarec_retry_armed = 1;
+			SysPrintf("using hack: dynarec_retry\n");
+			break;
+		}
+}
+
+/* Dynarec retry watchdog (workaround, not a fix): for the games in
+   dynarec_retry_db, the first Lightrec compile can wedge - a hot block
+   keeps taking generic memory calls and speed sticks far under 100%
+   (CTR race: ~40%) even though Dynarec is set, and it never heals on
+   its own. Restarting Lightrec in place (the live-switch handover,
+   Dynarec -> Dynarec) drops the block cache, LUT and compile queue;
+   registers, RAM, VRAM, GPU, SPU and interrupts are untouched, blocks
+   recompile on demand and speed recovers (CTR: one retry, then 100%).
+   The frontend feeds this once a second with its speed measurement -
+   the core has no wall-clock speed of its own, and nothing else calls
+   into this file during gameplay - and only between emulation slices,
+   the same safe point as a live CPU switch. Never fires when the user
+   chose Interpreter: then there is no Dynarec to retry. */
+void dynarec_retry_tick(int speed_percent, int dynarec_active)
+{
+	if (!dynarec_retry_armed || !dynarec_active || speed_percent >= 50) {
+		dynarec_retry_slow_secs = 0;
+		return;
+	}
+	if (++dynarec_retry_slow_secs < 3)
+		return;
+	dynarec_retry_slow_secs = 0;
+#ifndef DRC_DISABLE
+	if (psxCpu != &psxRec)
+		return;
+	SysPrintf("dynarec retry: speed %d%% under Dynarec for 3 s, restarting Lightrec (attempt %u)\n",
+		  speed_percent, ++dynarec_retry_attempts);
+	psxCpu->Notify(R3000ACPU_NOTIFY_BEFORE_SAVE, NULL);
+	psxCpu->Shutdown();
+	psxCpu->Init();
+	psxCpu->Notify(R3000ACPU_NOTIFY_AFTER_LOAD, NULL);
+#endif
 }
 
 // from duckstation's gamedb.json
