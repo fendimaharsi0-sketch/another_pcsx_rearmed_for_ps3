@@ -60,11 +60,27 @@
 #define SHARP 0
 #endif
 
-float wrapf(float a, float m) { return a - m * floor(floor(a) / m); }
+float2 wrapf2(float2 a, float m) { return a - m * floor(floor(a) / m); }
 /* cgcomp marks MUL/DP/DIV reading fragment.texcoord directly with NV40_FP_OP_DISABLE_PC,
    breaking perspective correction when PGXP on+texture sets oPos.w != 1. Wrap mod 256
-   via floor(a) first so the input is read by FLR and MAD (perspective-corrected). */
-float2 wrap256(float2 a) { return a - 256.0f * floor(floor(a) * (1.0f / 256.0f)); }
+   via floor(a) first so the input is read by FLR and MAD (perspective-corrected).
+   Only wrap axes that actually wrap (texture window, or a wrapping GP0 rectangle):
+   non-wrapping primitives never cross 0/256 intentionally, and wrapping -eps -> 255.x
+   before clamp(..., rlim) would clamp to the opposite edge (a border line artifact). */
+float2 wrap_mask(float4 t2, float4 t3)
+{
+#if TWIN
+    return float2((t2.z > 0.5f || t3.x > 0.5f) ? 1.0f : 0.0f,
+                  (t2.w > 0.5f || t3.y > 0.5f) ? 1.0f : 0.0f);
+#else
+    return float2(t3.x > 0.5f ? 1.0f : 0.0f,
+                  t3.y > 0.5f ? 1.0f : 0.0f);
+#endif
+}
+float2 apply_uv_wrap(float2 a, float4 t2, float4 t3)
+{
+    return a - (256.0f * wrap_mask(t2, t3)) * floor(floor(a) * (1.0f / 256.0f));
+}
 
 /* VRAM is viewed as a 512x512 A8R8G8B8 texture: each texel holds four VRAM bytes,
    memory byte 0 in A, 1 in R, 2 in G, 3 in B (checked on the console by the
@@ -121,9 +137,13 @@ float twin_fast(float t, float4 mw4, float mw5, float o8)
     float tb5 = step(0.5f, frac((t + 0.5f) * (1.0f / 256.0f)));
     return t + o8 - dot(mw4, tb4) - mw5 * tb5;
 }
+float twin_o8(float m, float o)
+{
+    return step(0.5f, m) * floor(o + 0.5f) * 8.0f;
+}
 float twin(float t, float m, float o)
 {
-    return twin_fast(t, twin_mw4(m), twin_mw5(m), floor(o + 0.5f) * 8.0f);
+    return twin_fast(t, twin_mw4(m), twin_mw5(m), twin_o8(m, o));
 }
 #endif
 
@@ -233,21 +253,21 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
        upscaled coords, clamp to the upscaled UV limits) */
     float2 sc = floor(t1.zw * 2.0f + 0.5f) * 0.5f;
     float2 tp = floor(t1.xy + 0.5f);
-    float2 p = wrap256(uv.xy);
+    float2 p = apply_uv_wrap(uv.xy, t2, t3);
 #if TWIN
     float2 ip = clamp(floor(p), rlim.xy, rlim.zw);
     ip.x = twin(ip.x, t2.z, t3.x);
     ip.y = twin(ip.y, t2.w, t3.y);
-    float2 up = ip * sc + clamp((p - floor(p)) * sc, float2(0.5f, 0.5f), sc - 0.5f);
+    float2 up = floor(ip * sc) + clamp((p - floor(p)) * sc, float2(0.5f, 0.5f), sc - 0.5f);
 #else
-    float2 up = clamp(p * sc, rlim.xy * sc + 0.5f, (rlim.zw + 1.0f) * sc - 0.5f);
+    float2 up = clamp(p * sc, floor(rlim.xy * sc) + 0.5f, floor((rlim.zw + 1.0f) * sc) - 0.5f);
 #endif
     t = h4tex2D(vram16, frac((tp * sc + up) / (float2(1024.0f, 512.0f) * sc)));
 #elif FILT
     /* Bilinear: the 4 texels around the texel centre (uv - 0.5). Each tap is
        clamped to lim, then windowed, exactly as the nearest fetch is.
        taps = (ux0, vy0, ux1, vy1) shares X and Y coordinates across the 4 taps. */
-    float2 pc = wrap256(uv.xy);
+    float2 pc = apply_uv_wrap(uv.xy, t2, t3);
 #if MODE == 3
     /* upscaled space: taps are target pixels, limits are extended to cover
        every target pixel inside the native texel (SwanStation UV limits). */
@@ -255,17 +275,17 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
     float2 tp = floor(t1.xy + 0.5f);
     float2 pu = pc * sc;
     float2 base = floor(pu - 0.5f);
-    float4 taps = clamp(float4(base, base + 1.0f), (rlim.xy * sc).xyxy, ((rlim.zw + 1.0f) * sc - 1.0f).xyxy);
+    float4 taps = clamp(float4(base, base + 1.0f), floor(rlim.xy * sc).xyxy, (floor((rlim.zw + 1.0f) * sc) - 1.0f).xyxy);
 #if TWIN
     /* window the native texel, then put back its upscaled sub-texel offset */
     {
-        float4 mx4 = twin_mw4(t2.z); float mx5 = twin_mw5(t2.z); float ox8 = floor(t3.x + 0.5f) * 8.0f;
+        float4 mx4 = twin_mw4(t2.z); float mx5 = twin_mw5(t2.z); float ox8 = twin_o8(t2.z, t3.x);
         float2 nx = floor((taps.xz + 0.1f) / sc.x);
         taps.x = twin_fast(nx.x, mx4, mx5, ox8) * sc.x + (taps.x - nx.x * sc.x);
         taps.z = twin_fast(nx.y, mx4, mx5, ox8) * sc.x + (taps.z - nx.y * sc.x);
     }
     {
-        float4 my4 = twin_mw4(t2.w); float my5 = twin_mw5(t2.w); float oy8 = floor(t3.y + 0.5f) * 8.0f;
+        float4 my4 = twin_mw4(t2.w); float my5 = twin_mw5(t2.w); float oy8 = twin_o8(t2.w, t3.y);
         float2 ny = floor((taps.yw + 0.1f) / sc.y);
         taps.y = twin_fast(ny.x, my4, my5, oy8) * sc.y + (taps.y - ny.x * sc.y);
         taps.w = twin_fast(ny.y, my4, my5, oy8) * sc.y + (taps.w - ny.y * sc.y);
@@ -276,12 +296,12 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
     float4 taps = clamp(float4(base, base + 1.0f), rlim.xyxy, rlim.zwzw);
 #if TWIN
     {
-        float4 mx4 = twin_mw4(t2.z); float mx5 = twin_mw5(t2.z); float ox8 = floor(t3.x + 0.5f) * 8.0f;
+        float4 mx4 = twin_mw4(t2.z); float mx5 = twin_mw5(t2.z); float ox8 = twin_o8(t2.z, t3.x);
         taps.x = twin_fast(taps.x, mx4, mx5, ox8);
         taps.z = twin_fast(taps.z, mx4, mx5, ox8);
     }
     {
-        float4 my4 = twin_mw4(t2.w); float my5 = twin_mw5(t2.w); float oy8 = floor(t3.y + 0.5f) * 8.0f;
+        float4 my4 = twin_mw4(t2.w); float my5 = twin_mw5(t2.w); float oy8 = twin_o8(t2.w, t3.y);
         taps.y = twin_fast(taps.y, my4, my5, oy8);
         taps.w = twin_fast(taps.w, my4, my5, oy8);
     }
@@ -367,7 +387,7 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
        upscaled pixel from its native texel, then fold both into VRAM's grid. */
     float2 sc = floor(t1.zw * 2.0f + 0.5f) * 0.5f;
     float2 tp = floor(t1.xy + 0.5f);
-    float2 p = wrap256(uv.xy);
+    float2 p = apply_uv_wrap(uv.xy, t2, t3);
     p = clamp(p, rlim.xy, rlim.zw + (1.0f - 1.0f / 256.0f));
     float2 ip = floor(p);
     float2 sub = floor((p - ip) * sc);
@@ -375,10 +395,10 @@ half4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2,
     ip.x = twin(ip.x, t2.z, t3.x);
     ip.y = twin(ip.y, t2.w, t3.y);
 #endif
-    t = h4tex2D(vram16, frac((tp * sc + ip * sc + sub + 0.5f) / (float2(1024.0f, 512.0f) * sc)));
+    t = h4tex2D(vram16, frac((floor(tp * sc + ip * sc + sub) + 0.5f) / (float2(1024.0f, 512.0f) * sc)));
 #else
-    float2 w = floor(uv.xy);
-    w = floor(clamp(w - 256.0f * floor(w * (1.0f / 256.0f)), rlim.xy, rlim.zw) + 0.5f);
+    float2 w = floor(apply_uv_wrap(uv.xy, t2, t3));
+    w = floor(clamp(w, rlim.xy, rlim.zw) + 0.5f);
 #if TWIN
     w.x = twin(w.x, t2.z, t3.x);
     w.y = twin(w.y, t2.w, t3.y);
@@ -467,7 +487,7 @@ float4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2
     /* Bilinear, byte-decoding path: same 4-tap rule as the fast path, with the
        halfword (not the decoded colour) as the tap value, so CLUT indexes are
        never interpolated. Returns directly; the nearest code below is skipped. */
-    float2 p = wrap256(uv.xy);
+    float2 p = apply_uv_wrap(uv.xy, t2, t3);
     float pu = p.x, pv = p.y;
     float bu = floor(pu - 0.5f), bv = floor(pv - 0.5f);
     float2 ff = filt_fr(float2(pu - 0.5f - bu, pv - 0.5f - bv), uv.xy);
@@ -477,12 +497,12 @@ float4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2
                         float4(floor(lim.z + 0.5f), floor(lim.w + 0.5f), floor(lim.z + 0.5f), floor(lim.w + 0.5f)));
 #if TWIN
     {
-        float4 mx4 = twin_mw4(t2.z); float mx5 = twin_mw5(t2.z); float ox8 = floor(t3.x + 0.5f) * 8.0f;
+        float4 mx4 = twin_mw4(t2.z); float mx5 = twin_mw5(t2.z); float ox8 = twin_o8(t2.z, t3.x);
         taps.x = twin_fast(taps.x, mx4, mx5, ox8);
         taps.z = twin_fast(taps.z, mx4, mx5, ox8);
     }
     {
-        float4 my4 = twin_mw4(t2.w); float my5 = twin_mw5(t2.w); float oy8 = floor(t3.y + 0.5f) * 8.0f;
+        float4 my4 = twin_mw4(t2.w); float my5 = twin_mw5(t2.w); float oy8 = twin_o8(t2.w, t3.y);
         taps.y = twin_fast(taps.y, my4, my5, oy8);
         taps.w = twin_fast(taps.w, my4, my5, oy8);
     }
@@ -509,13 +529,14 @@ float4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2
     if (fdrop > 0.5f) discard;
     float3 fmo = ftx * floor(col.rgb + (1.0f / 64.0f)) * (1.0f / 128.0f);
     float3 fo = lerp(min(lerp(fmo, floor(fmo), t2.x), float3(31.0f, 31.0f, 31.0f)), ftx, t2.y);
-    return float4(fo.zyx * (1.0f / 31.0f), max(fstp, col.a));
+    /* One final float4 multiply writes oCol.xyzw together (avoids cgcomp oCol/R0 hazard). */
+    return float4(fo.zyx, max(fstp, col.a) * 31.0f) * (1.0f / 31.0f);
 #else
-    float u = wrapf(floor(uv.x), 256.0f), v = wrapf(floor(uv.y), 256.0f);
+    float2 uw = floor(apply_uv_wrap(uv.xy, t2, t3));
     /* stay inside the texels the primitive maps: at higher resolutions edge pixels
        would otherwise pick a neighbouring texel and show seams between polygons */
-    u = clamp(u, floor(lim.x + 0.5f), floor(lim.z + 0.5f));
-    v = clamp(v, floor(lim.y + 0.5f), floor(lim.w + 0.5f));
+    float u = clamp(uw.x, floor(lim.x + 0.5f), floor(lim.z + 0.5f));
+    float v = clamp(uw.y, floor(lim.y + 0.5f), floor(lim.w + 0.5f));
 #if TWIN
     u = twin(u, t2.z, t3.x);
     v = twin(v, t2.w, t3.y);
@@ -544,7 +565,7 @@ float4 main(float4 uv : TEXCOORD0, float4 col : TEXCOORD1, float4 t1 : TEXCOORD2
     /* modulation texel * colour / 128, rounded down like the PS1 in native VRAM (t2.x) */
     float3 mo = tx * floor(col.rgb + (1.0f / 64.0f)) * (1.0f / 128.0f);
     float3 o = lerp(min(lerp(mo, floor(mo), t2.x), float3(31.0f, 31.0f, 31.0f)), tx, t2.y);
-    return float4(o.zyx * (1.0f / 31.0f), max(stp, col.a));
+    return float4(o.zyx, max(stp, col.a) * 31.0f) * (1.0f / 31.0f);
 #endif
 #endif
 }

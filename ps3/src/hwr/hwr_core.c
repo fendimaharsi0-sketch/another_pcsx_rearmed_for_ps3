@@ -577,6 +577,7 @@ static void tex_setup(int textured, int raw, int cx, int cy, int umin, int umax,
                       int *ta, int *ca)
 {
     int mode = st.depth == 0 ? 1 : st.depth == 1 ? 2 : 3;
+    int wu, wv;
     memset(&tmpl, 0, sizeof tmpl);
     if (!textured) return;
     tmpl.mode = (int16_t)mode;
@@ -584,8 +585,15 @@ static void tex_setup(int textured, int raw, int cx, int cy, int umin, int umax,
     tmpl.tpx = (int16_t)st.tpx; tmpl.tpy = (int16_t)st.tpy;
     tmpl.cx = (int16_t)cx; tmpl.cy = (int16_t)cy;
     tmpl.twmx = (int16_t)st.twmx; tmpl.twmy = (int16_t)st.twmy;
-    tmpl.twox = (int16_t)(st.twox & st.twmx); tmpl.twoy = (int16_t)(st.twoy & st.twmy);
-    if (st.twmx || st.twmy || umax > 255 || vmax > 255) { umin = 0; umax = 255; vmin = 0; vmax = 255; }  /* window or wrap-around */
+    /* Track wrapping per axis: when a texture window is inactive on an axis (twmx/twmy == 0),
+       twox/twoy are unused by the window code and signal a wrapping GP0 rectangle instead,
+       so non-wrapping primitives clamp cleanly without wrapping negative overshoots to 255. */
+    wu = (st.twmx != 0 || umin < 0 || umax > 255);
+    wv = (st.twmy != 0 || vmin < 0 || vmax > 255);
+    if (wu) { umin = 0; umax = 255; }
+    if (wv) { vmin = 0; vmax = 255; }
+    tmpl.twox = (int16_t)(st.twmx ? (st.twox & st.twmx) : wu);
+    tmpl.twoy = (int16_t)(st.twmy ? (st.twoy & st.twmy) : wv);
     umin &= 255; vmin &= 255;
     if (umax > 255) umax = 255;
     if (vmax > 255) vmax = 255;
@@ -714,10 +722,42 @@ static int sprite_dir(const pv *t, int n, int *sx, int *sy)
     return dx != 0;
 }
 
-static void ps1_sample_shift(pv *t, int n, int tex, int gour)
+static int tri_is_rect(const pv *a, const pv *b, const pv *c);
+static int poly_is_rect(const pv *t, int n);
+
+/* Net UV step direction across the polygon for trimming the open right/bottom edge:
+   returns +/-1 per axis when dU (dV) increases or decreases monotonically along X and Y,
+   or 0 if gradients oppose or vary across triangles. */
+static void poly_uv_dir(const pv *t, int n, int *udir, int *vdir)
+{
+    int k, ud = 0, vd = 0, uok = 1, vok = 1;
+    for (k = 0; k + 2 < n; k += 3) {
+        const pv *a = &t[k], *b = &t[k + 1], *c = &t[k + 2];
+        float e1x = b->x - a->x, e1y = b->y - a->y, e2x = c->x - a->x, e2y = c->y - a->y;
+        float det = e1x * e2y - e2x * e1y;
+        float du1 = b->u - a->u, du2 = c->u - a->u;
+        float dv1 = b->v - a->v, dv2 = c->v - a->v;
+        float gux = du1 * e2y - du2 * e1y, guy = du2 * e1x - du1 * e2x;
+        float gvx = dv1 * e2y - dv2 * e1y, gvy = dv2 * e1x - dv1 * e2x;
+        int ux, uy, vx, vy, tu, tv;
+        if (det == 0.f) continue;
+        ux = gux == 0.f ? 0 : ((gux > 0.f) == (det > 0.f) ? 1 : -1);
+        uy = guy == 0.f ? 0 : ((guy > 0.f) == (det > 0.f) ? 1 : -1);
+        if ((ux > 0 && uy < 0) || (ux < 0 && uy > 0)) uok = 0;
+        else if ((tu = ux ? ux : uy) != 0) { if (ud && tu != ud) uok = 0; ud = tu; }
+        vx = gvx == 0.f ? 0 : ((gvx > 0.f) == (det > 0.f) ? 1 : -1);
+        vy = gvy == 0.f ? 0 : ((gvy > 0.f) == (det > 0.f) ? 1 : -1);
+        if ((vx > 0 && vy < 0) || (vx < 0 && vy > 0)) vok = 0;
+        else if ((tv = vx ? vx : vy) != 0) { if (vd && tv != vd) vok = 0; vd = tv; }
+    }
+    *udir = uok ? ud : 0;
+    *vdir = vok ? vd : 0;
+}
+
+static void ps1_sample_shift(pv *t, int n, int tex, int gour, int keep_xy)
 {
     int k;
-    const float dx = DX, dy0 = DY;
+    const float dx = keep_xy ? 0.f : DX, dy0 = keep_xy ? 0.f : DY;
     for (k = 0; k + 2 < n; k += 3) {
         pv *a = &t[k], *b = &t[k + 1], *c = &t[k + 2];
         float e1x = b->x - a->x, e1y = b->y - a->y, e2x = c->x - a->x, e2y = c->y - a->y;
@@ -730,7 +770,6 @@ static void ps1_sample_shift(pv *t, int n, int tex, int gour)
         if (tex) {
             float du1 = b->u - a->u, du2 = c->u - a->u;
             float gx = (du1 * e2y - du2 * e1y) * ix, gy = (du2 * e1x - du1 * e2x) * ix;
-            float su = -0.5f * gy + (1.f / 256.f) + dx * gx + dy0 * gy;
             /* across too, when a pixel spans more than one texel: the PS1 takes the
                texel at the pixel's left edge, a GPU the one at its centre, gx / 2
                further (X-Files picks single bytes of its 24-bit picture with quads
@@ -739,14 +778,20 @@ static void ps1_sample_shift(pv *t, int n, int tex, int gour)
                same texel either way and keep the measured mapping). The middle of
                that texel, not its edge: the RSX puts the corners on its sub-pixel
                grid, which moves the coordinates by up to gx / 64 (at the edge
-               the cursor's colours came from the byte before) */
-            if (gx > 1.f || gx < -1.f) su += -0.5f * gx + 0.5f - 1.f / 256.f;
+               the cursor's colours came from the byte before).
+               Negative-step axes (-1 <= g < 0) need 1 - 1/256 so pixel 0 keeps texel u0. */
+            float su;
+            if (gx > 1.f || gx < -1.f) su = -0.5f * gy + dx * gx + dy0 * gy - 0.5f * gx + 0.5f;
+            else if (gx == 0.f && gy < 0.f && gy >= -1.f) su = (1.f - 1.f / 256.f) + dy0 * gy;
+            else su = -0.5f * gy + (gx < 0.f ? (1.f - 1.f / 256.f) : (1.f / 256.f)) + dx * gx + dy0 * gy;
             a->u += su; b->u += su; c->u += su;
             {
                 float dv1 = b->v - a->v, dv2 = c->v - a->v;
                 float vx = (dv1 * e2y - dv2 * e1y) * ix, vy = (dv2 * e1x - dv1 * e2x) * ix;
-                float sv = -0.5f * vy + (1.f / 256.f) + dx * vx + dy0 * vy;
-                if (vx > 1.f || vx < -1.f) sv += -0.5f * vx + 0.5f - 1.f / 256.f;
+                float sv;
+                if (vx > 1.f || vx < -1.f) sv = -0.5f * vy + dx * vx + dy0 * vy - 0.5f * vx + 0.5f;
+                else if (vx == 0.f && vy < 0.f && vy >= -1.f) sv = (1.f - 1.f / 256.f) + dy0 * vy;
+                else sv = -0.5f * vy + (vx < 0.f ? (1.f - 1.f / 256.f) : (1.f / 256.f)) + dx * vx + dy0 * vy;
                 a->v += sv; b->v += sv; c->v += sv;
             }
         }
@@ -891,6 +936,22 @@ static int tri_is_sprite(const pv *a, const pv *b, const pv *c)
     /* dU/dY numerator: (uc-ua)*e1x - (ub-ua)*e2x ; dV/dX numerator: (vb-va)*e2y - (vc-va)*e1y */
     return (du2 * e1x == du1 * e2x) && (dv1 * e2y == dv2 * e1y);
 }
+static int tri_is_rect(const pv *a, const pv *b, const pv *c)
+{
+    int aa = (a->x == b->x || a->y == b->y) +
+             (b->x == c->x || b->y == c->y) +
+             (c->x == a->x || c->y == a->y);
+    float det = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
+    return det != 0.f && aa >= 2;
+}
+static int poly_is_rect(const pv *t, int n)
+{
+    int k;
+    if (n < 3) return 0;
+    for (k = 0; k + 2 < n; k += 3)
+        if (!tri_is_rect(&t[k], &t[k + 1], &t[k + 2])) return 0;
+    return 1;
+}
 static int poly_is_sprite(const pv *t, int n)
 {
     int k;
@@ -905,7 +966,7 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
     uint32_t w0 = le32(l), cmd = w0 >> 24, uvw[4] = { 0 };
     int gour = cmd & 0x10, quad = cmd & 8, tex = cmd & 4, semi = cmd & 2, raw = cmd & 1;
     int n = quad ? 4 : 3, i, idx = 1, sc[4], ta[4], ca[4] = { 0 }, cx = 0, cy = 0;
-    int umin = 255, umax = 0, vmin = 255, vmax = 0, nt = 0, pg = 0, spr = 0, s1 = 0, sdx = 0, sdy = 0;
+    int umin = 255, umax = 0, vmin = 255, vmax = 0, nt = 0, pg = 0, spr = 0, s1 = 0, sdx = 0, sdy = 0, rect = 0, has_sub = 0;
     uint32_t xys[4];
     const uint32_t *xyp[4];
     pv p[4], t[6];
@@ -1053,6 +1114,7 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
            thin gap opened along their edge (GT2's cars). Only counted now. */
         if (found == 1 && !exact) hwr_pgxp_alone++;
         pg = found > 0;
+        for (i = 0; i < n; i++) if (p[i].ox != 0.f || p[i].oy != 0.f) { has_sub = 1; break; }
         if (pg) hwr_pgxp_polys++;
         else hwr_pgxp_misses++;
         /* perspective-correct textures (setting 2): only when every corner of the
@@ -1120,7 +1182,10 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
            A supplement to culling, not a replacement: it only grows polygons the
            culling kept, so a wrongly culled triangle stays missing. */
         t1 = PG_TB(); hwr_pgxp_t_depth += t1 - t0; t0 = t1;
-        if (pg && hwr_pgxp_grow > 0.f) {
+        /* Whole-pixel axis-aligned 2D quads/sprites with zero sub-pixel offset have
+           no sub-pixel cracks to fill; growing them by 0.5px only adds border lines. */
+        int rect_nomove = !has_sub && tri_is_rect(&p[0], &p[1], &p[2]) && (!quad || tri_is_rect(&p[1], &p[2], &p[3]));
+        if (pg && hwr_pgxp_grow > 0.f && !rect_nomove) {
             static const int o4[4] = { 0, 1, 3, 2 }, o3[3] = { 0, 1, 2 };   /* corners in outline order */
             const int *o = n == 4 ? o4 : o3;
             float qx[4], qy[4], ax[4], ay[4], area = 0.f, g[4], ex[4], ey[4], el[4];
@@ -1195,6 +1260,7 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
                     if (k > lim * lim) { k = lim * seam_rsqrt(k); ax[i] *= k; ay[i] *= k; }
                 }
                 for (i = 0; i < n; i++) { p[o[i]].ox += ax[i]; p[o[i]].oy += ay[i]; }
+                has_sub = 1;
                 hwr_pgxp_grown++;
             }
             for (i = 0; i < n; i++)   /* (where they are exactly, before the offsets) */
@@ -1214,18 +1280,23 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
     if (!too_big(&p[0], &p[1], &p[2])) { t[nt++] = p[0]; t[nt++] = p[1]; t[nt++] = p[2]; }
     if (quad && !too_big(&p[1], &p[2], &p[3])) { t[nt++] = p[1]; t[nt++] = p[2]; t[nt++] = p[3]; }
     if (!nt) { hwr_poly_t_all += PG_TB() - pt0; return; }
-    /* axis-aligned check on the triangles actually drawn, before the sample
-       shift (which preserves all vertex differences, so it cannot change it) */
-    if (tex && hwr_sprites_apart) spr = poly_is_sprite(t, nt);
-    if (tex && !pg) s1 = sprite_dir(t, nt, &sdx, &sdy);   /* whole-pixel corners only (no PGXP) */
+    /* Only whole-pixel axis-aligned 2D textured quads with separable sprite UVs
+       skip the 1x coverage shift (DX, DY): applying it to untextured or 3D
+       triangles that happen to align on integer coords opens 0.5px cracks
+       against neighbouring slanted triangles at 2x+. */
+    spr = tex ? poly_is_sprite(t, nt) : 0;
+    rect = spr && (!pg || !has_sub) && poly_is_rect(t, nt);
+    if (!hwr_sprites_apart) spr = 0;
+    if (rect) s1 = sprite_dir(t, nt, &sdx, &sdy);
+    if (tex && !s1) poly_uv_dir(t, nt, &sdx, &sdy);
     /* the PS1 never draws the right and bottom edge, so a polygon mapping texels
        0..64 shows 0..63: clamping to 64 let upscaled edge pixels pick texel 64,
        a thin line of the neighbouring tile along polygon seams (Tekken 3 skies).
        Mirrored, the edge left out holds the lowest texel: 64..0 shows 64..1. */
-    if (umax > umin) { if (s1 && sdx < 0) umin++; else umax--; }
-    if (vmax > vmin) { if (s1 && sdy < 0) vmin++; else vmax--; }
+    if (umax > umin) { if (sdx < 0) umin++; else umax--; }
+    if (vmax > vmin) { if (sdy < 0) vmin++; else vmax--; }
     pt1 = PG_TB();
-    if (s1) sprite_sample_shift(t, nt, sdx, sdy); else ps1_sample_shift(t, nt, tex, gour);
+    if (s1) sprite_sample_shift(t, nt, sdx, sdy); else ps1_sample_shift(t, nt, tex, gour, rect);
     { unsigned long long q = PG_TB(); hwr_poly_t_shift += q - pt1; pt1 = q; }
     tex_setup(tex, raw, cx, cy, umin, umax, vmin, vmax, ta, ca);
     if (!prepare(tex, tmpl.mode, ta[0], ta[1], ta[2], ta[3], ca[0], ca[1], ca[2])) { hwr_poly_t_all += PG_TB() - pt0; return; }
@@ -1344,17 +1415,18 @@ static void do_rect(const uint32_t *l, const uint32_t *end)
         int rx = i & 1, ry = i >> 1;
         p[i].x = x + (rx ? w : 0); p[i].y = y + (ry ? h : 0);
         /* mirrored rectangles step texels downwards from u0/v0: pixel k samples u0-k,
-           which with centre sampling means the left edge sits at u0+1 */
-        if (tex && st.flipx) p[i].u = (float)(u0 + 1 - (rx ? w : 0));
-        else p[i].u = (float)(u0 + (rx ? w : 0));
-        if (tex && st.flipy) p[i].v = (float)(v0 + 1 - (ry ? h : 0));
-        else p[i].v = (float)(v0 + (ry ? h : 0));
+           which with centre sampling means the left edge sits at u0+1. Bias by 1/256
+           away from integer edges (matching sprite_sample_shift) so RSX ULP rounding
+           never drops a 1x or 3x sample onto the neighbouring texel. */
+        if (tex && st.flipx) p[i].u = (float)(u0 + 1 - (rx ? w : 0)) - 1.f / 256.f;
+        else p[i].u = (float)(u0 + (rx ? w : 0)) + 1.f / 256.f;
+        if (tex && st.flipy) p[i].v = (float)(v0 + 1 - (ry ? h : 0)) - 1.f / 256.f;
+        else p[i].v = (float)(v0 + (ry ? h : 0)) + 1.f / 256.f;
         if (tex && raw) p[i].r = p[i].g = p[i].b = 128.f; else colour(&p[i], w0);
     }
     t[0] = p[0]; t[1] = p[1]; t[2] = p[2]; t[3] = p[1]; t[4] = p[2]; t[5] = p[3];
     {
         int ua = st.flipx ? u0 - w + 1 : u0, va = st.flipy ? v0 - h + 1 : v0, uw = w, vh = h;
-        if (ua < 0 || va < 0) { ua = va = 0; uw = vh = 256; }    /* wraps below 0: whole page */
         tex_setup(tex, raw, cx, cy, ua, ua + uw - 1, va, va + vh - 1, ta, ca);
         if (!prepare(tex, tmpl.mode, ta[0], ta[1], ta[2], ta[3], ca[0], ca[1], ca[2])) return;
     }
