@@ -67,6 +67,7 @@ fpc() {
   cgcomp -f ${3:-} "$1" "$2" >/dev/null
 }
 cgcomp -v src/shaders/quad.vcg "$GEN/quad.vpo" >/dev/null
+cgcomp -v src/shaders/post.vcg "$GEN/post.vpo" >/dev/null
 # (SHARP: the sharp bilinear picture filter)
 # (CMAT: with the Colour setting's matrix; color.fcg always applies it)
 for v in "blit 0 0 0 0 blit" "blit 1 0 0 0 blitd" "blit 0 0 1 0 sharp" "blit 1 0 1 0 sharpd" \
@@ -84,6 +85,7 @@ for p in 1 2 3 4 5 6 7 8; do
 done
 {
     c_array "$GEN/quad.vpo" quad_vpo
+    c_array "$GEN/post.vpo" post_vpo
     c_array "$GEN/blit.fpo" blit_fpo
     c_array "$GEN/fxaa.fpo" fxaa_fpo
     c_array "$GEN/blitd.fpo" blitd_fpo

@@ -67,7 +67,7 @@ static volatile u32 *frame_label; static u32 frame_seq;
 static u8 *frames; static u32 frames_off;
 static u32 *ovl; static u32 ovl_off; static int ovl_full_flush = 1;
 
-static rsxVertexProgram *vp; static void *vp_ucode;
+static rsxVertexProgram *vp, *vp_post; static void *vp_ucode, *vp_post_ucode;
 static rsxFragmentProgram *fp_blit, *fp_fxaa, *fp_blitd, *fp_fxaad, *fp_color, *fp_colord, *fp_sharp, *fp_sharpd;
 /* + with the Colour setting's matrix (blit, blitd, sharp, sharpd), and the picture
    filters of post.fcg (POST_* - 1; quad_clip prog bits 8..11) */
@@ -191,6 +191,8 @@ int video_init(void)
 
     vp = (rsxVertexProgram *)quad_vpo;
     rsxVertexProgramGetUCode(vp, &vp_ucode, &sz);
+    vp_post = (rsxVertexProgram *)post_vpo;
+    rsxVertexProgramGetUCode(vp_post, &vp_post_ucode, &sz);
     fp_blit = (rsxFragmentProgram *)blit_fpo;
     fp_fxaa = (rsxFragmentProgram *)fxaa_fpo;
     if (!(fp_blit_off = load_fp(fp_blit, &blit_unit, NULL))) return 0;
@@ -557,7 +559,13 @@ static void quad_clip(float X0, float Y0, float X1, float Y1, float u0, float v0
     float n0 = u0 * dith_nw, n1 = u1 * dith_nw, m0 = v0 * dith_nh, m1 = v1 * dith_nh;
     static const float ident[3][4] = { { 1.f, 0.f, 0.f, 0.f }, { 0.f, 1.f, 0.f, 0.f }, { 0.f, 0.f, 1.f, 0.f } };
     const float (*c)[4] = col ? (const float (*)[4])cmat : ident;
-    if (post) { n0 = m0 = 0.f; n1 = m1 = 1.f; }
+    float cp[3][4];
+    if (post) {
+        n0 = m0 = 0.f; n1 = m1 = 1.f;
+        memcpy(cp, c, sizeof cp);
+        cp[0][3] = u1 - u0; cp[1][3] = v1 - v0; cp[2][3] = v0;
+        c = cp;
+    }
     float *q;
     u32 off;
     int slot = cur * QUADS + quad_n;
@@ -584,7 +592,7 @@ static void quad_clip(float X0, float Y0, float X1, float Y1, float u0, float v0
     rsxBindVertexArrayAttrib(rsx_ctx, GCM_VERTEX_ATTRIB_TEX3, 0, off + 32, 80, 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
     rsxBindVertexArrayAttrib(rsx_ctx, GCM_VERTEX_ATTRIB_TEX4, 0, off + 48, 80, 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
     rsxBindVertexArrayAttrib(rsx_ctx, GCM_VERTEX_ATTRIB_TEX5, 0, off + 64, 80, 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-    rsxLoadVertexProgram(rsx_ctx, vp, vp_ucode);
+    rsxLoadVertexProgram(rsx_ctx, post ? vp_post : vp, post ? vp_post_ucode : vp_ucode);
     video_vp_epoch++;          /* the hardware renderer reloads its own program */
     if (prog & 4) rsxLoadFragmentProgramLocation(rsx_ctx, dith ? fp_colord : fp_color, dith ? fp_colord_off : fp_color_off, GCM_LOCATION_RSX);
     else if (fxaa) rsxLoadFragmentProgramLocation(rsx_ctx, dith ? fp_fxaad : fp_fxaa, dith ? fp_fxaad_off : fp_fxaa_off, GCM_LOCATION_RSX);
