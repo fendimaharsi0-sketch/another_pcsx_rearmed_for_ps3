@@ -44,6 +44,7 @@ typedef struct { float x, y, u, v, r, g, b, ox, oy, ow; int16_t qx, qy, qz, qpad
 
 /* PGXP-lite (core: libpcsxcore/pgxp_lite.c), weak so the host tools link without the core */
 extern int pgxp_lite_on __attribute__((weak));
+extern unsigned int pgxp_lite_addr_hits __attribute__((weak));
 int pgxp_lite_find(uint32_t sxy, float *dx, float *dy, float *z) __attribute__((weak));
 struct pgxp_cand { float dx, dy, z; uint32_t seq; };   /* as in libpcsxcore/pgxp_lite.h */
 int pgxp_lite_cand_at(const void *ptr, uint32_t word, struct pgxp_cand *c) __attribute__((weak));
@@ -754,10 +755,10 @@ static void poly_uv_dir(const pv *t, int n, int *udir, int *vdir)
     *vdir = vok ? vd : 0;
 }
 
-static void ps1_sample_shift(pv *t, int n, int tex, int gour, int keep_xy)
+static void ps1_sample_shift(pv *t, int n, int tex, int gour)
 {
     int k;
-    const float dx = keep_xy ? 0.f : DX, dy0 = keep_xy ? 0.f : DY;
+    const float dx = DX, dy0 = DY;
     for (k = 0; k + 2 < n; k += 3) {
         pv *a = &t[k], *b = &t[k + 1], *c = &t[k + 2];
         float e1x = b->x - a->x, e1y = b->y - a->y, e2x = c->x - a->x, e2y = c->y - a->y;
@@ -1003,12 +1004,21 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
     }
     if (!scissor(sc)) { hwr_poly_t_all += PG_TB() - pt0; return; }
     pt1 = PG_TB(); hwr_poly_t_parse += pt1 - pt0;
+    if (!too_big(&p[0], &p[1], &p[2])) { t[nt++] = p[0]; t[nt++] = p[1]; t[nt++] = p[2]; }
+    if (quad && !too_big(&p[1], &p[2], &p[3])) { t[nt++] = p[1]; t[nt++] = p[2]; t[nt++] = p[3]; }
+    if (!nt) { hwr_poly_t_all += PG_TB() - pt0; return; }
+    /* Classify 2D sprite quads before PGXP-lite so 1:1 sprites (s1) skip PGXP
+       and CPU-built scaled sprite rects (rect with zero SWC2 address hits)
+       cannot wobble by colliding with 3D GTE vertices in pgxp_tab. */
+    spr = tex ? poly_is_sprite(t, nt) : 0;
+    rect = spr && poly_is_rect(t, nt);
+    if (rect) s1 = sprite_dir(t, nt, &sdx, &sdy);
     /* PGXP-lite: every vertex found among recent GTE results is drawn at its exact
        position, the others at whole pixels, decided per vertex only: polygons that
        share a corner then always agree on it, so no gap opens along their edge
        (a rule on the whole polygon put a shared, found corner at its exact place
        in one polygon and at whole pixels in the next). */
-    if (&pgxp_lite_on && pgxp_lite_on && pgxp_lite_cands) {
+    if (!s1 && &pgxp_lite_on && pgxp_lite_on && pgxp_lite_cands) {
         float z[4][2];
         struct pgxp_cand cd[4][2];
         int found = 0, nz = 0, exact = 0, nc[4], amb = 0, pick[4] = { 0, 0, 0, 0 };
@@ -1026,7 +1036,7 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
                at two places, thin slits all over RE3's Jill */
             struct pgxp_cand a;
             nc[i] = pgxp_lite_cands(xys[i], cd[i]);
-            if ((nc[i] != 1 || psx_debug_trace) && pgxp_lite_cand_at && pgxp_lite_cand_at(xyp[i], xys[i], &a) > 0) {
+            if ((nc[i] != 1 || rect || psx_debug_trace) && pgxp_lite_cand_at && pgxp_lite_cand_at(xyp[i], xys[i], &a) > 0) {
                 exact++;
                 if (!nc[i]) { cd[i][0] = a; nc[i] = 1; }
                 else if (nc[i] > 1) {
@@ -1039,6 +1049,11 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
             }
             if (nc[i]) found++;
             if (nc[i] > 1) amb |= 1 << i;
+        }
+        if (found && rect && !exact && &pgxp_lite_addr_hits && pgxp_lite_addr_hits) {
+            for (i = 0; i < n; i++) nc[i] = 0;
+            found = 0;
+            amb = 0;
         }
         /* A word that stands for two vertices: the polygon takes the one projected
            much closer in time to its other corners (a wall's corner, not the
@@ -1276,18 +1291,12 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
             q[3 * i + 2] = (int32_t)(p[i].ow * 32767.f);
         }
         for (i = 0; i < n; i++) { p[i].qx = (int16_t)q[3 * i]; p[i].qy = (int16_t)q[3 * i + 1]; p[i].qz = (int16_t)q[3 * i + 2]; }
+        nt = 0;
+        if (!too_big(&p[0], &p[1], &p[2])) { t[nt++] = p[0]; t[nt++] = p[1]; t[nt++] = p[2]; }
+        if (quad && !too_big(&p[1], &p[2], &p[3])) { t[nt++] = p[1]; t[nt++] = p[2]; t[nt++] = p[3]; }
+        if (has_sub) rect = 0;
     }
-    if (!too_big(&p[0], &p[1], &p[2])) { t[nt++] = p[0]; t[nt++] = p[1]; t[nt++] = p[2]; }
-    if (quad && !too_big(&p[1], &p[2], &p[3])) { t[nt++] = p[1]; t[nt++] = p[2]; t[nt++] = p[3]; }
-    if (!nt) { hwr_poly_t_all += PG_TB() - pt0; return; }
-    /* Only whole-pixel axis-aligned 2D textured quads with separable sprite UVs
-       skip the 1x coverage shift (DX, DY): applying it to untextured or 3D
-       triangles that happen to align on integer coords opens 0.5px cracks
-       against neighbouring slanted triangles at 2x+. */
-    spr = tex ? poly_is_sprite(t, nt) : 0;
-    rect = spr && (!pg || !has_sub) && poly_is_rect(t, nt);
     if (!hwr_sprites_apart) spr = 0;
-    if (rect) s1 = sprite_dir(t, nt, &sdx, &sdy);
     if (tex && !s1) poly_uv_dir(t, nt, &sdx, &sdy);
     /* the PS1 never draws the right and bottom edge, so a polygon mapping texels
        0..64 shows 0..63: clamping to 64 let upscaled edge pixels pick texel 64,
@@ -1296,7 +1305,7 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
     if (umax > umin) { if (sdx < 0) umin++; else umax--; }
     if (vmax > vmin) { if (sdy < 0) vmin++; else vmax--; }
     pt1 = PG_TB();
-    if (s1) sprite_sample_shift(t, nt, sdx, sdy); else ps1_sample_shift(t, nt, tex, gour, rect);
+    if (s1) sprite_sample_shift(t, nt, sdx, sdy); else ps1_sample_shift(t, nt, tex, gour);
     { unsigned long long q = PG_TB(); hwr_poly_t_shift += q - pt1; pt1 = q; }
     tex_setup(tex, raw, cx, cy, umin, umax, vmin, vmax, ta, ca);
     if (!prepare(tex, tmpl.mode, ta[0], ta[1], ta[2], ta[3], ca[0], ca[1], ca[2])) { hwr_poly_t_all += PG_TB() - pt0; return; }
