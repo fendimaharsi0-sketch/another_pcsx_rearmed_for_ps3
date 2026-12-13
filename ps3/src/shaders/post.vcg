@@ -1,0 +1,23 @@
+/* vertex program for the picture filters of post.fcg: computes quad-constant
+   values once per vertex instead of per pixel (inv_px = 1 / texel, span =
+   active UV range, vbounds = clamped scanline tap range and PS1 picture height
+   in lines). Quad attributes m0.w, m1.w, m2.w carry span.x, span.y, v0. */
+void main(float2 pos : POSITION, float2 uv : TEXCOORD0, float2 texel : TEXCOORD1, float2 native : TEXCOORD2,
+          float4 m0 : TEXCOORD3, float4 m1 : TEXCOORD4, float4 m2 : TEXCOORD5,
+          out float4 oPos : POSITION, out float2 oUv : TEXCOORD0, out float2 oTexel : TEXCOORD1,
+          out float4 oInvSpan : TEXCOORD2, out float4 oVBounds : TEXCOORD3, out float2 oNative : TEXCOORD4,
+          out float4 oM0 : TEXCOORD5, out float4 oM1 : TEXCOORD6, out float4 oM2 : TEXCOORD7)
+{
+    float2 inv_px = 1.0f / texel;
+    float vmin = m2.w + 0.5f * texel.y;
+    float vmax = max(vmin, m2.w + m1.w - 0.5f * texel.y);
+    oPos = float4(pos, 0.0f, 1.0f);
+    oUv = uv;
+    oTexel = texel;
+    oInvSpan = float4(inv_px.x, inv_px.y, m0.w, m1.w);
+    oVBounds = float4(vmin, vmax, m1.w * inv_px.y, 0.0f);
+    oNative = native;
+    oM0 = float4(m0.xyz, 0.0f);
+    oM1 = float4(m1.xyz, 0.0f);
+    oM2 = float4(m2.xyz, 0.0f);
+}
