@@ -101,6 +101,7 @@ typedef struct {
     int pgxp_culling;       /* PGXP culling correction: recompute triangle culling (NCLIP) from the lite table (per game, default off; only effective while pgxp != 0) */
     int pgxp_seam;          /* PGXP seam fill: 0 1/2 pixel, 1 1/4 pixel, 2 off (hwr_pgxp_grow); a supplement to culling, not a replacement */
     int quickmenu_hotkey;   /* quick-menu hotkey: 0 = Start+Select, 1 = L3+R3 */
+    int frame_interp;       /* frame interpolation (Salsa64 optical flow): 0 Off, 1 Smooth (interpolate), 2 Low-latency (extrapolate) */
 } settings_t;
 extern settings_t cfg;
 int cfg_auto_target_h(void);  /* resolved auto resolution target height, 0 = Manual/off */
@@ -150,6 +151,8 @@ void video_draw_rsx_texture(uint32_t offset, unsigned tex_w, unsigned tex_h, siz
    across the whole texture passed to video_draw_rsx_texture */
 void video_set_dither(int on, float native_w, float native_h);
 void video_redraw_quick(int on);   /* menus: redraw the game picture without the smoothing passes */
+void video_set_frame_fresh(int fresh);
+void video_interp_reset(void);
 /* CPU-drawn overlay (menu, messages): 1280x720 ARGB, alpha blended on top */
 uint32_t *video_overlay(void);
 void video_overlay_clear(void);
@@ -263,5 +266,8 @@ int  spu_aa_start(uint64_t in_ea, uint64_t out_ea, uint64_t label_ea, uint32_t l
                   unsigned w, unsigned h, unsigned pitch);
 int  spu_aa_wait(unsigned max_us);         /* 1 done, 0 not yet, -1 an SPU gave up */
 void spu_aa_stats(unsigned *frames, unsigned *late, double *wait_ms);   /* and resets */
+int  spu_interp_available(void);
+int  spu_interp_start(const void *job_in);
+int  spu_interp_wait(unsigned max_us, uint32_t *sad_x256);
 
 #endif
