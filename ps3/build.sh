@@ -83,6 +83,7 @@ for p in 1 2 3 4 5 6 7 8; do
   cpp -P -DPOST=$p src/shaders/post.fcg >"$GEN/post$p.fcg"
   fpc "$GEN/post$p.fcg" "$GEN/post$p.fpo" -Wcg,-nofastprecision
 done
+fpc src/shaders/interp.fcg "$GEN/interp.fpo"
 {
     c_array "$GEN/quad.vpo" quad_vpo
     c_array "$GEN/post.vpo" post_vpo
@@ -97,6 +98,7 @@ done
     c_array "$GEN/fxaafd.fpo" fxaafd_fpo
     c_array "$GEN/color.fpo" color_fpo
     c_array "$GEN/colord.fpo" colord_fpo
+    c_array "$GEN/interp.fpo" interp_fpo
 } >"$GEN/shaders.h"
 # hardware renderer: one fragment program per texture mode (+ texture window)
 # two sets: byte-decoding programs (fallback) and fast ones (FAST=1: the texture unit decodes VRAM)

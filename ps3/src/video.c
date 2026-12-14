@@ -21,6 +21,7 @@
 #include <sys/systime.h>
 #include "common.h"
 #include "shaders.h"
+#include "../spu/interp_job.h"
 
 #define CB_SIZE     0x100000
 #define HOST_SIZE   (32 * 1024 * 1024)
@@ -72,9 +73,11 @@ static rsxFragmentProgram *fp_blit, *fp_fxaa, *fp_blitd, *fp_fxaad, *fp_color, *
 /* + with the Colour setting's matrix (blit, blitd, sharp, sharpd), and the picture
    filters of post.fcg (POST_* - 1; quad_clip prog bits 8..11) */
 enum { POST_CRT = 1, POST_CRT_FLAT, POST_SCANLINES, POST_LCD, POST_DEDITHER, POST_SHARPEN, POST_CRT_CURVE_LITE, POST_CRT_FLAT_LITE, POST_N = POST_CRT_FLAT_LITE };
-static rsxFragmentProgram *fp_col[4], *fp_post[POST_N];
-static u32 fp_col_off[4], fp_post_off[POST_N];
+static rsxFragmentProgram *fp_col[4], *fp_post[POST_N], *fp_interp;
+static u32 fp_col_off[4], fp_post_off[POST_N], fp_interp_off, fi_prev_unit, fi_cur_unit, fi_vec_unit;
+static int fi_prog_ok;
 static float cmat[3][4];   /* the Colour setting's matrix, by columns (colour_matrix) */
+static float fi_m0[4], fi_m1[4];
 static int fxaa_test(void);
 static void bind_texture(u32 unit, u8 location, u32 offset, unsigned w, unsigned h, u32 pitch, int linear, int swap_rb);
 static void quad_clip(float X0, float Y0, float X1, float Y1, float u0, float v0, float u1, float v1,
@@ -243,6 +246,17 @@ int video_init(void)
             if (!(*o = load_fp(*f, &u, NULL))) return 0;
             if (u != blit_unit) logf_("video: picture program %d uses another texture unit (%u)\n", i, u);
         }
+    }
+    {   /* Salsa64-style frame interpolation warp shader (soft-fail if unavailable) */
+        rsxProgramAttrib *a;
+        u32 u;
+        fp_interp = (rsxFragmentProgram *)interp_fpo;
+        if ((fp_interp_off = load_fp(fp_interp, &u, NULL))) {
+            a = rsxFragmentProgramGetAttrib(fp_interp, "prev_tex"); fi_prev_unit = a ? a->index : 0;
+            a = rsxFragmentProgramGetAttrib(fp_interp, "cur_tex");  fi_cur_unit  = a ? a->index : 1;
+            a = rsxFragmentProgramGetAttrib(fp_interp, "vec_tex");  fi_vec_unit  = a ? a->index : 2;
+            fi_prog_ok = 1;
+        } else logf_("video: frame interpolation shader failed to load, interp off\n");
     }
 
     if (!fxaa_test()) {
@@ -554,13 +568,18 @@ void video_redraw_quick(int on) { quick = on; }
 static void quad_clip(float X0, float Y0, float X1, float Y1, float u0, float v0, float u1, float v1,
                       float tx, float ty, int prog)
 {
-    int fxaa = prog & 1, dith = (prog & 2) != 0, sharp = (prog & 8) != 0, post = (prog >> 8) & 15;
-    int col = (prog & 16) || post;
+    int fxaa = prog & 1, dith = (prog & 2) != 0, sharp = (prog & 8) != 0, interp = (prog & 32) != 0, post = (prog >> 8) & 15;
+    int col = !interp && ((prog & 16) || post);
     float n0 = u0 * dith_nw, n1 = u1 * dith_nw, m0 = v0 * dith_nh, m1 = v1 * dith_nh;
     static const float ident[3][4] = { { 1.f, 0.f, 0.f, 0.f }, { 0.f, 1.f, 0.f, 0.f }, { 0.f, 0.f, 1.f, 0.f } };
     const float (*c)[4] = col ? (const float (*)[4])cmat : ident;
     float cp[3][4];
-    if (post) {
+    if (interp) {
+        memcpy(cp[0], fi_m0, 16);
+        memcpy(cp[1], fi_m1, 16);
+        memset(cp[2], 0, 16);
+        c = cp;
+    } else if (post) {
         n0 = m0 = 0.f; n1 = m1 = 1.f;
         memcpy(cp, c, sizeof cp);
         cp[0][3] = u1 - u0; cp[1][3] = v1 - v0; cp[2][3] = v0;
@@ -594,7 +613,8 @@ static void quad_clip(float X0, float Y0, float X1, float Y1, float u0, float v0
     rsxBindVertexArrayAttrib(rsx_ctx, GCM_VERTEX_ATTRIB_TEX5, 0, off + 64, 80, 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
     rsxLoadVertexProgram(rsx_ctx, post ? vp_post : vp, post ? vp_post_ucode : vp_ucode);
     video_vp_epoch++;          /* the hardware renderer reloads its own program */
-    if (prog & 4) rsxLoadFragmentProgramLocation(rsx_ctx, dith ? fp_colord : fp_color, dith ? fp_colord_off : fp_color_off, GCM_LOCATION_RSX);
+    if (interp) rsxLoadFragmentProgramLocation(rsx_ctx, fp_interp, fp_interp_off, GCM_LOCATION_RSX);
+    else if (prog & 4) rsxLoadFragmentProgramLocation(rsx_ctx, dith ? fp_colord : fp_color, dith ? fp_colord_off : fp_color_off, GCM_LOCATION_RSX);
     else if (fxaa) rsxLoadFragmentProgramLocation(rsx_ctx, dith ? fp_fxaad : fp_fxaa, dith ? fp_fxaad_off : fp_fxaa_off, GCM_LOCATION_RSX);
     else if (post) rsxLoadFragmentProgramLocation(rsx_ctx, fp_post[post - 1], fp_post_off[post - 1], GCM_LOCATION_RSX);
     else if (col) {
@@ -844,6 +864,268 @@ static int draw_spu_aa(u8 loc, u32 off, unsigned tw, unsigned th, u32 pitch,
     return 1;
 }
 
+/* ---- Salsa64-style frame interpolation (optical flow on SPU 0 + RSX warp) ---- */
+#define FI_LABEL     204
+#define FI_W         1280
+#define FI_H         1024
+#define FI_PITCH     (FI_W * 4)
+#define FI_VEC_PITCH 256
+#define FI_OFF_Y0    307200u   /* 320*240*4 */
+#define FI_OFF_Y1    384000u   /* +76800 */
+#define FI_OFF_L1_0  460800u   /* +76800 */
+#define FI_OFF_L1_1  480000u   /* +19200 */
+#define FI_OFF_L2_0  499200u   /* +19200 */
+#define FI_OFF_L2_1  504064u   /* +4864 (128-aligned) */
+#define FI_OFF_VEC   508928u   /* +4864 (128-aligned) */
+#define FI_OFF_DEP   524288u   /* +512 KiB dummy Z24S8 in Cell block */
+
+static struct {
+    u32 buf_off[3], out_off;
+    u8 *cell;
+    u32 cell_off;
+    volatile u32 *label;
+    int ok, fresh, count, cut, search_done, cap_idx, old_idx, py_idx, last_mode;
+    int dup_cnt, sub, active_k, sixty_streak;
+    unsigned cw, ch, seq;
+    uint32_t sad_x256;
+} fi = { .cap_idx = -1, .active_k = 2 };
+
+void video_set_frame_fresh(int fresh) { fi.fresh = fresh; }
+
+void video_interp_reset(void)
+{
+    spu_interp_wait(12000, NULL);
+    fi.count = 0; fi.cut = 0; fi.search_done = 0;
+    fi.dup_cnt = 0; fi.sub = 0; fi.active_k = 2; fi.sixty_streak = 0;
+    fi.cap_idx = -1; fi.old_idx = 0; fi.py_idx = 0; fi.cw = fi.ch = 0;
+}
+
+static int fi_alloc(void)
+{
+    void *b0, *b1, *b2, *out;
+    if (fi.ok) return fi.ok > 0;
+    fi.ok = -1;
+    if (!fi_prog_ok) return 0;
+    b0  = rsxMemalign(4096, FI_PITCH * FI_H);
+    b1  = rsxMemalign(4096, FI_PITCH * FI_H);
+    b2  = rsxMemalign(4096, FI_PITCH * FI_H);
+    out = rsxMemalign(4096, FI_PITCH * FI_H);
+    fi.cell = (u8 *)memalign(1024 * 1024, 1024 * 1024);
+    if (!b0 || !b1 || !b2 || !out || !fi.cell || gcmMapMainMemory(fi.cell, 1024 * 1024, &fi.cell_off) != 0) {
+        logf_("video: no memory for frame interpolation buffers\n");
+        return 0;
+    }
+    memset(fi.cell, 0, 1024 * 1024);
+    rsxAddressToOffset(b0, &fi.buf_off[0]);
+    rsxAddressToOffset(b1, &fi.buf_off[1]);
+    rsxAddressToOffset(b2, &fi.buf_off[2]);
+    rsxAddressToOffset(out, &fi.out_off);
+    fi.label = (volatile u32 *)gcmGetLabelAddress(FI_LABEL);
+    *fi.label = 0;
+    fi.ok = 1;
+    logf_("video: frame interpolation buffers ready (20 MiB RSX + 1 MiB Cell)\n");
+    return 1;
+}
+
+static void fi_surface(u8 loc, u32 off, u32 pitch, u8 dloc, u32 doff, u32 dpitch, unsigned w, unsigned h)
+{
+    gcmSurface sf; int i;
+    float scale[4] = { w * 0.5f, h * -0.5f, 0.5f, 0.0f }, offs[4] = { w * 0.5f, h * 0.5f, 0.5f, 0.0f };
+    memset(&sf, 0, sizeof sf);
+    sf.colorFormat = GCM_SURFACE_X8R8G8B8;
+    sf.colorTarget = GCM_SURFACE_TARGET_0;
+    sf.colorLocation[0] = loc; sf.colorOffset[0] = off; sf.colorPitch[0] = pitch;
+    for (i = 1; i < 4; i++) { sf.colorLocation[i] = GCM_LOCATION_RSX; sf.colorOffset[i] = 0; sf.colorPitch[i] = 64; }
+    sf.depthFormat = GCM_SURFACE_ZETA_Z24S8; sf.depthLocation = dloc;
+    sf.depthOffset = doff; sf.depthPitch = dpitch;
+    sf.type = GCM_SURFACE_TYPE_LINEAR; sf.antiAlias = GCM_SURFACE_CENTER_1;
+    sf.width = w; sf.height = h;
+    rsxSetSurface(rsx_ctx, &sf);
+    rsxSetViewport(rsx_ctx, 0, 0, w, h, 0.0f, 1.0f, scale, offs);
+    rsxSetScissor(rsx_ctx, 0, 0, w, h);
+}
+
+static void fi_bind_interp(unsigned cw, unsigned ch, float t)
+{
+    float u1 = (float)cw / FI_W, v1 = (float)ch / FI_H;
+    fi_m0[0] = t;
+    fi_m0[1] = 0.0f;
+    fi_m0[2] = u1 * (1.0f / (4.0f * INTERP_W));
+    fi_m0[3] = v1 * (1.0f / (4.0f * INTERP_H));
+    fi_m1[0] = (float)FI_W / (float)cw;
+    fi_m1[1] = (float)FI_H / (float)ch;
+    fi_m1[2] = ((float)cw - 0.5f) / FI_W;
+    fi_m1[3] = ((float)ch - 0.5f) / FI_H;
+    bind_texture(fi_prev_unit, GCM_LOCATION_RSX,  fi.buf_off[fi.old_idx], FI_W, FI_H, FI_PITCH, 1, 0);
+    bind_texture(fi_cur_unit,  GCM_LOCATION_RSX,  fi.buf_off[fi.cap_idx], FI_W, FI_H, FI_PITCH, 1, 0);
+    bind_texture(fi_vec_unit,  GCM_LOCATION_CELL, fi.cell_off + FI_OFF_VEC, INTERP_BW, INTERP_BH, FI_VEC_PITCH, 1, 0);
+}
+
+static void fi_redirect(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
+                        float *u0, float *v0, float *u1, float *v1, int *swap_rb,
+                        float *raw_vspan, float *post_nw, float *post_nh,
+                        u32 buf_off, unsigned cw, unsigned ch)
+{
+    float orig_uspan = *u1 - *u0, orig_vspan = *v1 - *v0;
+    float nu1 = (float)cw / FI_W, nv1 = (float)ch / FI_H;
+    *post_nw *= (nu1 > 0.f ? orig_uspan / nu1 : 1.f);
+    *post_nh *= (nv1 > 0.f ? orig_vspan / nv1 : 1.f);
+    *raw_vspan *= (orig_vspan > 0.f ? nv1 / orig_vspan : 1.f);
+    *loc = GCM_LOCATION_RSX; *off = buf_off;
+    *tw = FI_W; *th = FI_H; *pitch = FI_PITCH;
+    *u0 = 0.f; *v0 = 0.f; *u1 = nu1; *v1 = nv1;
+    *swap_rb = 0;
+}
+
+/* Returns: 0 bypassed/hold raw, 1 already drew warped frame to backbuffer, 2 redirected to fi buffer. */
+static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
+                      float *u0, float *v0, float *u1, float *v1, int *swap_rb,
+                      float x0, float y0, float x1, float y1, int downstream,
+                      float *raw_vspan, float *post_nw, float *post_nh)
+{
+    unsigned sw, sh, cw, ch;
+    int need_warp = 0, show_old = 0;
+    float t = 1.0f;
+
+    if (cfg.frame_interp != fi.last_mode) {
+        fi.last_mode = cfg.frame_interp;
+        video_interp_reset();
+    }
+    if (!cfg.frame_interp || quick) return 0;
+
+    sw = (unsigned)((*u1 - *u0) * *tw + 0.5f);
+    sh = (unsigned)((*v1 - *v0) * *th + 0.5f);
+    if (sw < 16 || sh < 16) return 0;
+    cw = sw > FI_W ? FI_W : sw;
+    ch = sh > FI_H ? FI_H : sh;
+
+    if (fi.fresh) {
+        int period = fi.dup_cnt + 1;
+        fi.dup_cnt = 0;
+        if (period == 1) {
+            fi.sixty_streak++;
+            if (fi.sixty_streak >= 6) fi.active_k = 1;
+        } else {
+            fi.sixty_streak = 0;
+            fi.active_k = period > 4 ? 4 : period;
+        }
+        fi.sub = 0;
+
+        /* Native 60fps fast bypass once settled */
+        if (fi.active_k == 1 && fi.sixty_streak >= 8) {
+            fi.count = 0; fi.cap_idx = -1;
+            return 0;
+        }
+        if (!fi_alloc() || !spu_interp_available()) return 0;
+
+        /* Previous SPU search finished 16-33ms ago: sync cleanly before overwriting its pyramid */
+        spu_interp_wait(12000, NULL);
+        if (fi.cap_idx < 0) {
+            fi.old_idx = 0; fi.cap_idx = 0; fi.py_idx = 0;
+        } else {
+            fi.old_idx = fi.cap_idx;
+            fi.cap_idx = (fi.cap_idx + 1) % 3;
+            fi.py_idx ^= 1;
+        }
+
+        int do_search = fi.count >= 1 && cw == fi.cw && ch == fi.ch;
+        fi.cw = cw; fi.ch = ch;
+        fi.seq = fi.seq % 65535 + 1;
+
+        /* 1. Capture cropped picture into fi.buf[cap_idx] (canonical R,G,B) */
+        fi_surface(GCM_LOCATION_RSX, fi.buf_off[fi.cap_idx], FI_PITCH,
+                   GCM_LOCATION_RSX, fi.out_off, FI_PITCH, cw, ch);
+        bind_texture(blit_unit, *loc, *off, *tw, *th, *pitch, (cw < sw || ch < sh) ? 1 : 0, *swap_rb);
+        quad_clip(-1.f, 1.f, 1.f, -1.f, *u0, *v0, *u1, *v1, 1.f / *tw, 1.f / *th, 0);
+
+        /* 2. Downsample 320x240 directly to Cell memory and flush asynchronously for SPU */
+        fi_surface(GCM_LOCATION_CELL, fi.cell_off, INTERP_W * 4,
+                   GCM_LOCATION_CELL, fi.cell_off + FI_OFF_DEP, INTERP_W * 4, INTERP_W, INTERP_H);
+        bind_texture(blit_unit, GCM_LOCATION_RSX, fi.buf_off[fi.cap_idx], FI_W, FI_H, FI_PITCH, 1, 0);
+        quad_clip(-1.f, 1.f, 1.f, -1.f, 0.f, 0.f, (float)cw / FI_W, (float)ch / FI_H, 1.f / FI_W, 1.f / FI_H, 0);
+
+        rsxSetWriteBackendLabel(rsx_ctx, FI_LABEL, sa_label_value(fi.seq));
+        rsxFlushBuffer(rsx_ctx);
+        video_reset_state();
+
+        {
+            interp_job job;
+            int p = fi.py_idx ^ 1;
+            job.xrgb_ea    = (uint64_t)(uintptr_t)fi.cell;
+            job.cur_y_ea   = (uint64_t)(uintptr_t)(fi.cell + (fi.py_idx ? FI_OFF_Y1 : FI_OFF_Y0));
+            job.cur_l1_ea  = (uint64_t)(uintptr_t)(fi.cell + (fi.py_idx ? FI_OFF_L1_1 : FI_OFF_L1_0));
+            job.cur_l2_ea  = (uint64_t)(uintptr_t)(fi.cell + (fi.py_idx ? FI_OFF_L2_1 : FI_OFF_L2_0));
+            job.prev_y_ea  = (uint64_t)(uintptr_t)(fi.cell + (p ? FI_OFF_Y1 : FI_OFF_Y0));
+            job.prev_l1_ea = (uint64_t)(uintptr_t)(fi.cell + (p ? FI_OFF_L1_1 : FI_OFF_L1_0));
+            job.prev_l2_ea = (uint64_t)(uintptr_t)(fi.cell + (p ? FI_OFF_L2_1 : FI_OFF_L2_0));
+            job.vec_ea     = (uint64_t)(uintptr_t)(fi.cell + FI_OFF_VEC);
+            job.label_ea   = (uint64_t)(uintptr_t)fi.label;
+            job.label_value = sa_label_value(fi.seq);
+            job.do_search  = (uint32_t)(do_search ? 1 : 0);
+            fi.count++;
+            fi.search_done = 0;
+            fi.cut = !do_search;
+            if (!spu_interp_start(&job)) fi.cut = 1;
+        }
+
+        /* Smooth displays the previously captured frame (old_idx) on sub==0 while SPU searches in background */
+        if (cfg.frame_interp == 1 && fi.active_k >= 2 && do_search) show_old = 1;
+    } else {
+        fi.dup_cnt++;
+        fi.sub++;
+    }
+
+    if (show_old) {
+        fi_redirect(loc, off, tw, th, pitch, u0, v0, u1, v1, swap_rb,
+                    raw_vspan, post_nw, post_nh, fi.buf_off[fi.old_idx], cw, ch);
+        return 2;
+    }
+
+    if (fi.active_k >= 2 && fi.count >= 2 && !fi.cut && cw == fi.cw && ch == fi.ch && fi_prog_ok && spu_interp_available()) {
+        if (cfg.frame_interp == 1) {
+            if (fi.sub >= 1 && fi.sub < fi.active_k) {
+                t = (float)fi.sub / (float)fi.active_k;
+                need_warp = 1;
+            }
+        } else if (cfg.frame_interp == 2) {
+            if (fi.sub >= 1) {
+                float alpha = (float)fi.sub / (float)fi.active_k;
+                if (alpha > 0.75f) alpha = 0.75f;
+                t = 1.0f + alpha;
+                need_warp = 1;
+            }
+        }
+    }
+
+    if (!need_warp) return 0;
+
+    if (!fi.search_done) {
+        int r = spu_interp_wait(12000, &fi.sad_x256);
+        if (r > 0) {
+            fi.search_done = 1;
+            fi.cut = (fi.sad_x256 > 2560u); /* mean SAD > 10/255: scene cut */
+        } else {
+            fi.cut = 1;
+        }
+    }
+    if (fi.cut) return 0;
+
+    fi_bind_interp(cw, ch, t);
+    if (!downstream) {
+        quad(x0, y0, x1, y1, 0.f, 0.f, (float)cw / FI_W, (float)ch / FI_H, 1.f / FI_W, 1.f / FI_H, 32);
+        return 1;
+    }
+
+    /* Render warped frame into fi.out so CRT / Scanlines / FXAA / CC run cleanly on top */
+    fi_surface(GCM_LOCATION_RSX, fi.out_off, FI_PITCH,
+               GCM_LOCATION_RSX, fi.buf_off[(fi.cap_idx + 1) % 3], FI_PITCH, cw, ch);
+    quad_clip(-1.f, 1.f, 1.f, -1.f, 0.f, 0.f, (float)cw / FI_W, (float)ch / FI_H, 1.f / FI_W, 1.f / FI_H, 32);
+    video_reset_state();
+    fi_redirect(loc, off, tw, th, pitch, u0, v0, u1, v1, swap_rb,
+                raw_vspan, post_nw, post_nh, fi.out_off, cw, ch);
+    return 2;
+}
+
 /* the part of the TV signal everything is drawn in: the screen adjustment
    (Settings > Screen size) for TVs that cut off or don't fill the edges */
 static void screen_area(float *ax, float *ay, float *aw, float *ah)
@@ -998,8 +1280,25 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
     drew_game = 1;
     if (border_dirty) video_clear(0xff000000);
     else video_reset_state();
+    {
+        float save_nw = dith_nw, save_nh = dith_nh;
+        float post_nw = loc == GCM_LOCATION_RSX ? dith_nw : (float)tw;
+        float post_nh = loc == GCM_LOCATION_RSX ? dith_nh : (float)th;
+        if (loc == GCM_LOCATION_CELL && cfg_spu_hr() == 2) {
+            float pic_h = raw_vspan * post_nh;
+            if (pic_h > 288.f && pic_h <= 420.f) { post_nw *= (2.f / 3.f); post_nh *= (2.f / 3.f); }
+        }
+        if (cfg.frame_interp && !quick) {
+            int post_want = (cfg.filter >= FILTER_CRT && cfg.filter <= FILTER_CRT_FLAT_LITE);
+            int downstream = post_want || fxaa || cfg.filter == FILTER_FXAA_SPU ||
+                             cfg.filter == FILTER_SHARP_BILINEAR || cc || cf || d;
+            int fr = fi_process(&loc, &off, &tw, &th, &pitch, &u0, &v0, &u1, &v1, &swap_rb,
+                                x0, y0, x1, y1, downstream, &raw_vspan, &post_nw, &post_nh);
+            if (fr == 1) goto out;
+            if (fr == 2) { dith_nw = post_nw; dith_nh = post_nh; }
+        }
     if (cfg.filter == FILTER_FXAA_SPU && !quick) {
-        if (draw_spu_aa(loc, off, tw, th, pitch, u0, v0, u1, v1, swap_rb, x0, y0, x1, y1, d, cc, cf)) return;
+        if (draw_spu_aa(loc, off, tw, th, pitch, u0, v0, u1, v1, swap_rb, x0, y0, x1, y1, d, cc, cf)) goto out;
         fxaa = !spu_aa_available();    /* SPUs unavailable: FXAA on the RSX; busy: plain this frame */
     }
     if (fxaa) {
@@ -1015,7 +1314,7 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
                screen applies the matrix */
             bind_texture(cc ? color_unit : fxaa_unit, loc, off, tw, th, pitch, 1, swap_rb);
             quad(x0, y0, x1, y1, u0, v0, u1, v1, (u1 - u0) / (x1 - x0), (v1 - v0) / (y1 - y0), cc ? (4 | d | cf) : (1 | d));
-            return;
+            goto out;
         }
         if (sw && sh && sw <= FX_W && sh <= FX_H && fx_alloc()) {
             fx_surface(sw, sh);
@@ -1024,7 +1323,7 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
             video_reset_state();
             bind_texture(cc ? color_unit : blit_unit, GCM_LOCATION_RSX, fx_off, FX_W, FX_H, FX_W * 4, 1, 0);
             quad(x0, y0, x1, y1, 0.f, 0.f, (float)sw / FX_W, (float)sh / FX_H, 1.f / FX_W, 1.f / FX_H, (cc ? 4 : 0) | cf);
-            return;
+            goto out;
         }
     }
     bind_texture(cc ? color_unit : (fxaa ? fxaa_unit : blit_unit), loc, off, tw, th, pitch, linear, swap_rb);
@@ -1044,12 +1343,9 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
                or the software renderer's frame itself; sharpen works on texels.
                For CRT / CRT-Curve Lite / Scanlines, keep scanline density consistent across SPU 1.5x/2x
                and 480i/512i interlaced inputs (bilinear taps blend 2-line pairs). */
-            float nw = loc == GCM_LOCATION_RSX ? dith_nw : (float)tw, nh = loc == GCM_LOCATION_RSX ? dith_nh : (float)th;
+            float nw = post_nw, nh = post_nh;
             if (post != POST_SHARPEN) {
                 float pic_h = raw_vspan * nh;
-                if (loc == GCM_LOCATION_CELL && cfg_spu_hr() == 2 && pic_h > 288.f && pic_h <= 420.f) {
-                    nw *= (2.f / 3.f); nh *= (2.f / 3.f); pic_h *= (2.f / 3.f);
-                }
                 if (post <= POST_SCANLINES || post >= POST_CRT_CURVE_LITE) {
                     while (pic_h > 288.f) { nh *= 0.5f; pic_h *= 0.5f; }
                 }
@@ -1065,11 +1361,11 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
                     video_reset_state();
                     bind_texture(color_unit, GCM_LOCATION_RSX, fx_off, FX_W, FX_H, FX_W * 4, 1, 0);
                     quad(x0, y0, x1, y1, 0.f, 0.f, (float)sw / FX_W, (float)sh / FX_H, 1.f / FX_W, 1.f / FX_H, 4);
-                    return;
+                    goto out;
                 }
             } else {
                 quad(x0, y0, x1, y1, u0, v0, u1, v1, 1.f / nw, 1.f / nh, post << 8);
-                return;
+                goto out;
             }
         }
     }
@@ -1086,12 +1382,16 @@ static void draw_game_texture(u8 loc, u32 off, unsigned tw, unsigned th, u32 pit
             video_reset_state();
             bind_texture(color_unit, GCM_LOCATION_RSX, fx_off, FX_W, FX_H, FX_W * 4, 1, 0);
             quad(x0, y0, x1, y1, 0.f, 0.f, (float)sw / FX_W, (float)sh / FX_H, 1.f / FX_W, 1.f / FX_H, 4);
-            return;
+            goto out;
         }
     }
     /* (FXAA without its buffer has no Colour variant: then the colours stay) */
     quad(x0, y0, x1, y1, u0, v0, u1, v1, 1.f / tw, 1.f / th,
          cc ? (4 | d | cf) : (fxaa | d | (cfg.filter == FILTER_SHARP_BILINEAR ? 8 : 0) | (fxaa ? 0 : cf)));
+out:
+    dith_nw = save_nw;
+    dith_nh = save_nh;
+    }
 }
 
 void video_draw_frame(const void *pix, unsigned w, unsigned h, size_t pitch)

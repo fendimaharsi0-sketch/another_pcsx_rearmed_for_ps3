@@ -21,6 +21,7 @@
 #include <malloc.h>
 #include "mdec_job.h"
 #include "aa_job.h"
+#include "interp_job.h"
 
 /* PS1 data is little-endian: swap on the big-endian PPU/SPU, not on a PC test host */
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
@@ -35,6 +36,7 @@
 #include <time.h>
 #define logf_(...) fprintf(stderr, __VA_ARGS__)
 void host_spu_mailbox(uint64_t mdec_ea, uint64_t aa_ea, uint32_t cmd);   /* the SPU program's mailbox handling */
+void host_spu_interp(uint64_t interp_ea);
 static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec; }
 static uint64_t tb_freq(void) { return 1000000000u; }
 #else
@@ -66,6 +68,9 @@ static struct {
     aa_job *ajobs;                /* MAXSPU anti-aliasing jobs (one band per SPU) */
     volatile uint32_t *adone;     /* MAXSPU x 32 words */
     uint32_t aseq; int aband;     /* current anti-aliasing frame, bands kicked */
+    interp_job *ijob;             /* frame-interpolation motion search job */
+    volatile uint32_t *idone;     /* 32 words (128-byte aligned) */
+    uint32_t iseq; int ipend;
     volatile uint32_t *done;      /* MAXJOB x 32 words (one 128-byte line each) */
     unsigned char *stage;         /* MAXMB x 768 */
     const unsigned short *start[MAXMB + 1];
@@ -302,9 +307,12 @@ static int alloc_buffers(void)
     if (!M.stage) M.stage = (unsigned char *)memalign(128, (size_t)MAXMB * 768);
     if (!M.ajobs) M.ajobs = (aa_job *)memalign(128, MAXSPU * sizeof(aa_job));
     if (!M.adone) M.adone = (volatile uint32_t *)memalign(128, MAXSPU * 128);
-    if (!M.jobs || !M.done || !M.stage || !M.ajobs || !M.adone) return 0;
+    if (!M.ijob)  M.ijob  = (interp_job *)memalign(128, sizeof(interp_job));
+    if (!M.idone) M.idone = (volatile uint32_t *)memalign(128, 128);
+    if (!M.jobs || !M.done || !M.stage || !M.ajobs || !M.adone || !M.ijob || !M.idone) return 0;
     memset((void *)M.done, 0, MAXJOB * 128);
     memset((void *)M.adone, 0, MAXSPU * 128);
+    memset((void *)M.idone, 0, 128);
     return 1;
 }
 
@@ -343,7 +351,8 @@ int spu_mdec_init(int want)
     M.nspu = n;
     for (i = 0; i < n; i++) {
         ta.name = tname; ta.nsize = sizeof tname; ta.option = SPU_THREAD_ATTR_NONE;
-        arg.arg0 = (u64)(uintptr_t)M.jobs; arg.arg1 = (u64)(uintptr_t)M.ajobs; arg.arg2 = arg.arg3 = 0;
+        arg.arg0 = (u64)(uintptr_t)M.jobs; arg.arg1 = (u64)(uintptr_t)M.ajobs;
+        arg.arg2 = (u64)(uintptr_t)M.ijob; arg.arg3 = 0;
         if ((r = sysSpuThreadInitialize(&M.thr[i], M.grp, (u32)i, &M.img, &ta, &arg))) {
             logf_("spu mdec: SPU thread %d failed (%08x)\n", i, r);
             sysSpuThreadGroupDestroy(M.grp); sysSpuImageClose(&M.img); return 0;
@@ -372,12 +381,14 @@ void spu_mdec_shutdown(void)
         if (M.njob) wait_all();
         for (i = 0; i < M.aband; i++)
             while ((M.adone[i * 32] & 0x7fffffffu) != M.aseq && now() - t0 < lim) ;
+        if (M.ipend)
+            while ((M.idone[0] & 0x7fffffffu) != M.iseq && now() - t0 < lim) ;
         for (i = 0; i < M.nspu; i++) sysSpuThreadWriteMb(M.thr[i], 0);
         sysSpuThreadGroupJoin(M.grp, &cause, &status);
     } else sysSpuThreadGroupTerminate(M.grp, 0);
     sysSpuThreadGroupDestroy(M.grp);
     sysSpuImageClose(&M.img);
-    M.on = 0; M.nspu = 0; M.aband = 0; M.nmb = M.njob = 0; want_nspu = 0;
+    M.on = 0; M.nspu = 0; M.aband = 0; M.ipend = 0; M.nmb = M.njob = 0; want_nspu = 0;
     init_tried = 0;                /* the SPU budget may have changed: allow a new attempt */
 }
 #endif
@@ -439,6 +450,53 @@ void spu_aa_stats(unsigned *frames, unsigned *late, double *wait_ms)
 {
     *frames = M.aa_frames; *late = M.aa_late; *wait_ms = M.aa_wait_ticks * 1000.0 / (double)tb_freq();
     M.aa_frames = M.aa_late = 0; M.aa_wait_ticks = 0;
+}
+
+/* ---- frame-interpolation motion search on SPU 0 (video.c) ---- */
+
+int spu_interp_available(void) { return M.on && !M.dead && M.nspu > 0; }
+
+int spu_interp_start(const void *job_in)
+{
+    if (!spu_interp_available() || !job_in) return 0;
+    if (M.ipend) {
+        uint64_t t0 = now(), lim = tb_freq() / 10;
+        while ((M.idone[0] & 0x7fffffffu) != M.iseq)
+            if (now() - t0 > lim) return 0;
+        M.ipend = 0;
+    }
+    *M.ijob = *(const interp_job *)job_in;
+    M.ijob->done_ea = (uint64_t)(uintptr_t)M.idone;
+    M.ijob->seq = ++M.iseq;
+    M.ijob->timeout = (uint32_t)(tb_freq() / 5);
+    M.ipend = 1;
+#ifdef HOST_TEST
+    host_spu_interp((uint64_t)(uintptr_t)M.ijob);
+#else
+    __asm__ volatile("sync" : : : "memory");
+    sysSpuThreadWriteMb(M.thr[0], 0x200u);
+#endif
+    return 1;
+}
+
+int spu_interp_wait(unsigned max_us, uint32_t *sad_x256)
+{
+    uint64_t t0, lim;
+    uint32_t d;
+    if (!M.ipend) return 1;
+    t0 = now();
+    lim = (tb_freq() / 1000000u) * max_us;
+    for (;;) {
+        d = M.idone[0];
+        if ((d & 0x7fffffffu) == M.iseq) break;
+        if (now() - t0 > lim) return 0;
+    }
+#ifndef HOST_TEST
+    __asm__ volatile("lwsync" : : : "memory");
+#endif
+    M.ipend = 0;
+    if (sad_x256) *sad_x256 = M.idone[1];
+    return (d & 0x80000000u) ? -1 : 1;
 }
 
 /* installs or removes the core hooks (the setting) */

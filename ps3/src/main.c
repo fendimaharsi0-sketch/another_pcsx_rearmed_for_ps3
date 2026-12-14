@@ -835,21 +835,20 @@ const char *game_state_info(int slot, char *out, size_t n)
     return out;
 }
 
-void game_reset(void) { retro_reset(); }
+void game_reset(void) { video_interp_reset(); retro_reset(); }
 int game_dump_vram(void) { return hooks_dump_vram(game_name[0] ? game_name : "unknown"); }
 /* The 6 SPUs are shared. Under the SPU polygon renderer, FMV decoding and SPU
    smoothing settle for 2 SPUs while the polygon renderer takes the other 4 (or
-   all 6 when neither is active). Under the RSX or PPU software renderers the
-   polygon renderer is off, so smoothing and FMV decoding take all 6 SPUs
-   instead of leaving 4-6 SPUs idle. Called when the FMV state changes, at game
-   start, on a settings change and after a save/load; only rebuilds a group when
-   the worker count really differs. */
+   all 6 when neither is active). Frame interpolation needs only 1 SPU (5 left
+   for the polygon renderer) when FMV/smoothing are off. Under the RSX or PPU
+   software renderers the polygon renderer is off, so workers take all 6 SPUs. */
 static void spu_budget(void)
 {
     int spu_on = cfg_spu_on();
-    int mdec_up = (cfg.filter == FILTER_FXAA_SPU) ||
-                  (cfg.spu_mdec && fmv.active && !fmv.skipping);
-    int want_mdec = mdec_up ? (spu_on ? 2 : spr_max_spu()) : 0;
+    int two_spu = (cfg.filter == FILTER_FXAA_SPU) || (cfg.spu_mdec && fmv.active && !fmv.skipping);
+    int interp_up = cfg.frame_interp && !fmv.skipping && cfg.speed_limit != 2;
+    int mdec_up = two_spu || interp_up;
+    int want_mdec = mdec_up ? (spu_on ? (two_spu ? 2 : 1) : spr_max_spu()) : 0;
     int want_poly = spu_on ? (spr_max_spu() - want_mdec) : 0;
     int before_poly = spr_spu_count();
     int before_mdec = spu_mdec_active() ? spu_mdec_nspu() : 0;
@@ -1244,6 +1243,12 @@ static void run_game(const char *path)
            wait for the previous flip, if any, comes when this one is queued) */
         video_begin();
         WHERE("drawing frame");
+        if (fmv.skipping || cfg.speed_limit == 2) {
+            video_interp_reset();
+            video_set_frame_fresh(0);
+        } else {
+            video_set_frame_fresh(frame.fresh);
+        }
         draw_current_frame();
         if (frame.fresh) { frame.fresh = 0; fps_frames++; }
         if (cfg.show_fps) { fps_overlay(fps_shown, speed_shown); video_draw_overlay_rows(8, 42); }

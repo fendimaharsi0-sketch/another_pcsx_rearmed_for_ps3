@@ -1,0 +1,54 @@
+/* Motion-compensated frame interpolation / extrapolation shader (Salsa64 path 2).
+ * Pure float arithmetic only (RSX fp40 does not model R/H aliasing).
+ *
+ * Varyings from quad.vcg:
+ *   uv : TEXCOORD0          game frame texcoord in [0 .. m1.zw]
+ *   m0 : TEXCOORD5          (t, clamp_pad, mv_scale_x, mv_scale_y)
+ *                             t in (0..1) = smooth interp, t > 1 = extrap (1 + alpha)
+ *                             mv_scale = uvmax / float2(1280, 960)  [quarter-pel @ 320x240]
+ *   m1 : TEXCOORD6          (uv_to_vec_x, uv_to_vec_y, max_u, max_v) */
+uniform sampler2D prev_tex;
+uniform sampler2D cur_tex;
+uniform sampler2D vec_tex;
+
+float4 main(float2 uv : TEXCOORD0, float4 m0 : TEXCOORD5, float4 m1 : TEXCOORD6) : COLOR
+{
+    float4 v = tex2D(vec_tex, uv * m1.xy);
+    /* SPU encodes backward MV (X_prev - X_cur) in quarter-pel units: 128 + mv*4 */
+    float2 mv = (v.xy * 255.0f - 128.0f) * m0.zw;
+
+    float t = m0.x;
+    float blend = saturate(t);
+
+    float2 uv_p = clamp(uv + t * mv, float2(0.0f, 0.0f), m1.zw);
+    float2 uv_c = clamp(uv - (1.0f - t) * mv, float2(0.0f, 0.0f), m1.zw);
+
+    float3 pw = tex2D(prev_tex, uv_p).rgb;
+    float3 cw = tex2D(cur_tex, uv_c).rgb;
+    float3 ps = tex2D(prev_tex, uv).rgb;
+    float3 cs = tex2D(cur_tex, uv).rgb;
+
+    /* Scale-invariant occlusion check: compare crisp point difference AND a
+     * 0.5-SPU-texel neighborhood average so sharp 2x/3x/4x polygon edges
+     * within 1-2 hi-res pixels do not falsely trip occlusion fallback. */
+    float2 h = m1.zw * float2(0.0015625f, 0.0020833f);
+    float3 pa = 0.5f * (tex2D(prev_tex, clamp(uv_p + h, float2(0.0f, 0.0f), m1.zw)).rgb +
+                        tex2D(prev_tex, clamp(uv_p - h, float2(0.0f, 0.0f), m1.zw)).rgb);
+    float3 ca = 0.5f * (tex2D(cur_tex, clamp(uv_c + h, float2(0.0f, 0.0f), m1.zw)).rgb +
+                        tex2D(cur_tex, clamp(uv_c - h, float2(0.0f, 0.0f), m1.zw)).rgb);
+
+    float diff_crisp = dot(abs(pw - cw), float3(0.333333f, 0.333333f, 0.333333f));
+    float diff_avg   = dot(abs(pa - ca), float3(0.333333f, 0.333333f, 0.333333f));
+    float diff_w = min(diff_crisp, diff_avg);
+    float diff_s = dot(abs(ps - cs), float3(0.333333f, 0.333333f, 0.333333f));
+
+    float w_occ = saturate((0.28f - diff_w) * 8.0f);
+    float w_sad = saturate((0.40f - v.z) * 5.0f);
+    float static_lock = saturate((0.020f - diff_s) * 80.0f) *
+                        saturate((diff_w - max(0.06f, diff_s * 3.0f)) * 16.0f);
+    float w = w_occ * w_sad * (1.0f - static_lock);
+
+    float3 warp = lerp(pw, cw, blend);
+    float3 fall = lerp(ps, cs, blend);
+    return float4(lerp(fall, warp, w), 1.0f);
+}
