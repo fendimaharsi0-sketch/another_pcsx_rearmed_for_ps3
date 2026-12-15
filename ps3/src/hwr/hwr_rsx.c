@@ -546,7 +546,42 @@ static void set_blend(int b)
     rsxSetBlendEnable(rsx_ctx, GCM_TRUE);
 }
 
-/* native surface writing bit 15 as one (O1) or zero (Z1); only the format changes */
+static void set_blend_fi(int b, int tag)
+{
+    if (tag < 0) { set_blend(b); return; }
+    switch (b) {
+    case HWR_BLEND_NONE:
+        rsxSetBlendColor(rsx_ctx, tag ? 0xff000000u : 0x00000000u, 0);
+        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+        rsxSetBlendFunc(rsx_ctx, GCM_ONE, GCM_ZERO, GCM_CONSTANT_ALPHA, GCM_ZERO);
+        break;
+    case HWR_BLEND_AVG:
+        rsxSetBlendColor(rsx_ctx, tag ? 0xff808080u : 0x00808080u, 0);
+        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+        rsxSetBlendFunc(rsx_ctx, GCM_CONSTANT_COLOR, GCM_CONSTANT_COLOR,
+                        tag ? GCM_CONSTANT_ALPHA : GCM_ZERO, tag ? GCM_ZERO : GCM_ONE);
+        break;
+    case HWR_BLEND_ADD:
+        if (tag) rsxSetBlendColor(rsx_ctx, 0xff000000u, 0);
+        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+        rsxSetBlendFunc(rsx_ctx, GCM_ONE, GCM_ONE,
+                        tag ? GCM_CONSTANT_ALPHA : GCM_ZERO, tag ? GCM_ZERO : GCM_ONE);
+        break;
+    case HWR_BLEND_SUB:
+        if (tag) rsxSetBlendColor(rsx_ctx, 0xff000000u, 0);
+        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_REVERSE_SUBTRACT, GCM_FUNC_ADD);
+        rsxSetBlendFunc(rsx_ctx, GCM_ONE, GCM_ONE,
+                        tag ? GCM_CONSTANT_ALPHA : GCM_ZERO, tag ? GCM_ZERO : GCM_ONE);
+        break;
+    case HWR_BLEND_ADDQ:
+        rsxSetBlendColor(rsx_ctx, tag ? 0xff404040u : 0x00404040u, 0);
+        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+        rsxSetBlendFunc(rsx_ctx, GCM_CONSTANT_COLOR, GCM_ONE,
+                        tag ? GCM_CONSTANT_ALPHA : GCM_ZERO, tag ? GCM_ZERO : GCM_ONE);
+        break;
+    }
+    rsxSetBlendEnable(rsx_ctx, GCM_TRUE);
+}
 static void nat_format(int one)
 {
     gcmSurface sf; int i;
@@ -709,6 +744,7 @@ static void draw_ops(const hwr_op *ops, int nops, int native)
         rsxSetStencilOp(rsx_ctx, GCM_KEEP, GCM_KEEP, GCM_REPLACE);
     }
     npend = 0;
+    int fi_gate = cfg.frame_interp && !native && !self_testing;
     for (i = 0; i < nops; i++) {
         const hwr_op *o = &ops[i];
         int p = o->prog, chk = p >= HWR_PROG_MCHK && p < HWR_PROG_SELF, v = 0;
@@ -723,7 +759,11 @@ static void draw_ops(const hwr_op *ops, int nops, int native)
             }
         }
         { int f = op_filt(o); if (p != prog || f != filt) { prog = p; filt = f; use_prog(prog, f, bound, boundf); } }
-        if (o->blend != blend) { blend = o->blend; set_blend(blend); }
+        {
+            int tag = fi_gate ? ((o->sprite && o->prog != 4) ? 1 : 0) : -1;
+            int bkey = o->blend | (tag >= 0 ? ((tag + 1) << 4) : 0);
+            if (bkey != blend) { blend = bkey; set_blend_fi(o->blend, tag); }
+        }
         if (o->sx0 != sc0 || o->sy0 != sc1 || o->sx1 != sc2 || o->sy1 != sc3) {
             sc0 = o->sx0; sc1 = o->sy0; sc2 = o->sx1; sc3 = o->sy1;
             {   /* target rows whose centres fall inside the native rows (4.5x: fractional) */
@@ -884,7 +924,7 @@ static hwr_vtx *rsxr_vtx_area(hwr_dev *d, int *cap)
 
 static void rsxr_submit_(hwr_dev *d, const hwr_op *ops, int nops, const hwr_vtx *v, int nv)
 {
-    hwr_sprites_apart = cfg.sprite_texfilter != cfg.texfilter;   /* (for the next batches) */
+    hwr_sprites_apart = (cfg.sprite_texfilter != cfg.texfilter) || (cfg.frame_interp != 0);   /* (for the next batches) */
     u32 bytes = (u32)nv * sizeof *v, vstart, base, st = sizeof *v;
     int lite = pgxp_on();
     int inplace = lite && (const u8 *)v == R.vring + R.vpos;   /* written there by the core */

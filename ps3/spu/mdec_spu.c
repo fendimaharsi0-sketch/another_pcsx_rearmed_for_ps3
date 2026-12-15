@@ -233,7 +233,7 @@ static void dma_put_large(const void *ls, uint64_t ea, uint32_t size, uint32_t t
     }
 }
 
-#define INTERP_MAX_MV 30
+#define INTERP_MAX_MV 40
 #define INTERP_LAMBDA 4
 
 static inline int iclamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -524,7 +524,7 @@ static void process_interp(void)
                 if (bdx != 0 || bdy != 0) {
                     uint32_t zsad = sad8x8_fast(cur, INTERP_W, pwin + wy0 * INTERP_W + x0, INTERP_W);
                     uint32_t zcost = zsad + (uint32_t)(INTERP_LAMBDA * (iabs(px) + iabs(py)));
-                    if (zcost <= best_cost) { bdx = 0; bdy = 0; bsad = zsad; }
+                    if (zcost < best_cost) { bdx = 0; bdy = 0; bsad = zsad; }
                 }
 
                 work.i.mv_x[by * INTERP_BW + bx] = (int8_t)bdx;
@@ -533,25 +533,53 @@ static void process_interp(void)
 
                 {
                     int subx = 0, suby = 0;
-                    if ((bdx != 0 || bdy != 0 || bsad >= 128u) && bdx > min_dx && bdx < max_dx) {
+                    if ((bdx != 0 || bdy != 0 || bsad >= 384u) && bdx > min_dx && bdx < max_dx) {
                         int sL = (int)sad8x8_fast(cur, INTERP_W, pwin + (wy0 + bdy) * INTERP_W + (x0 + bdx - 1), INTERP_W);
                         int sR = (int)sad8x8_fast(cur, INTERP_W, pwin + (wy0 + bdy) * INTERP_W + (x0 + bdx + 1), INTERP_W);
                         int sC = (int)bsad, denom = sL + sR - 2 * sC;
-                        if (denom > 0 && sC < sL && sC < sR)
-                            subx = iclamp(((sL - sR) * 2) / denom, -2, 2);
+                        if (denom >= 128 && sC < sL && sC < sR)
+                            subx = iclamp(((sL - sR) * 3) / (2 * denom), -1, 1);
                     }
-                    if ((bdx != 0 || bdy != 0 || bsad >= 128u) && bdy > min_dy && bdy < max_dy) {
+                    if ((bdx != 0 || bdy != 0 || bsad >= 384u) && bdy > min_dy && bdy < max_dy) {
                         int sU = (int)sad8x8_fast(cur, INTERP_W, pwin + (wy0 + bdy - 1) * INTERP_W + (x0 + bdx), INTERP_W);
                         int sD = (int)sad8x8_fast(cur, INTERP_W, pwin + (wy0 + bdy + 1) * INTERP_W + (x0 + bdx), INTERP_W);
                         int sC = (int)bsad, denom = sU + sD - 2 * sC;
-                        if (denom > 0 && sC < sU && sC < sD)
-                            suby = iclamp(((sU - sD) * 2) / denom, -2, 2);
+                        if (denom >= 128 && sC < sU && sC < sD)
+                            suby = iclamp(((sU - sD) * 3) / (2 * denom), -1, 1);
                     }
-                    uint32_t ex = (uint32_t)iclamp(128 + bdx * 4 + subx, 2, 254);
-                    uint32_t ey = (uint32_t)iclamp(128 + bdy * 4 + suby, 2, 254);
+                    uint32_t ex = (uint32_t)iclamp(128 + bdx * 3 + subx, 2, 254);
+                    uint32_t ey = (uint32_t)iclamp(128 + bdy * 3 + suby, 2, 254);
                     uint32_t eb = bsad >> 6;
                     if (eb > 255u) eb = 255u;
                     work.i.vec[by][bx] = (0xffu << 24) | (ex << 16) | (ey << 8) | eb;
+                }
+            }
+        }
+
+        /* 4-neighbor coherent outlier filter (~4 us): snap isolated 1-block glitches */
+        for (by = 1; by < INTERP_BH - 1; by++) {
+            for (bx = 1; bx < INTERP_BW - 1; bx++) {
+                int idx = by * INTERP_BW + bx;
+                int nx[4] = { work.i.mv_x[idx - 1], work.i.mv_x[idx + 1], work.i.mv_x[idx - INTERP_BW], work.i.mv_x[idx + INTERP_BW] };
+                int ny[4] = { work.i.mv_y[idx - 1], work.i.mv_y[idx + 1], work.i.mv_y[idx - INTERP_BW], work.i.mv_y[idx + INTERP_BW] };
+                int minx = nx[0], maxx = nx[0], miny = ny[0], maxy = ny[0], sumx = nx[0], sumy = ny[0], k;
+                for (k = 1; k < 4; k++) {
+                    if (nx[k] < minx) minx = nx[k];
+                    if (nx[k] > maxx) maxx = nx[k];
+                    sumx += nx[k];
+                    if (ny[k] < miny) miny = ny[k];
+                    if (ny[k] > maxy) maxy = ny[k];
+                    sumy += ny[k];
+                }
+                if (maxx - minx <= 4 && maxy - miny <= 4) {
+                    int mx = (sumx - minx - maxx + 1) >> 1;
+                    int my = (sumy - miny - maxy + 1) >> 1;
+                    if (iabs(work.i.mv_x[idx] - mx) + iabs(work.i.mv_y[idx] - my) > 6) {
+                        uint32_t ex = (uint32_t)iclamp(128 + mx * 3, 2, 254);
+                        uint32_t ey = (uint32_t)iclamp(128 + my * 3, 2, 254);
+                        uint32_t eb = work.i.vec[by][bx] & 0xffu;
+                        work.i.vec[by][bx] = (0xffu << 24) | (ex << 16) | (ey << 8) | eb;
+                    }
                 }
             }
         }
