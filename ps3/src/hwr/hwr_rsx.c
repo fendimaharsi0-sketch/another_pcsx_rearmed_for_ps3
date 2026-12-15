@@ -71,7 +71,8 @@ static struct {
     int ok, failed, dead, S, on;   /* S: the scale code in half-steps (4 = 2x, 9 = 4.5x, 10 = 5x; in auto mode, the computed code) */
     int SX; float SY;              /* scale of the target: width, height */
     int full_ok;                  /* self-test result: full mode works on this console */
-    u32 tgt_off, tgt_pitch, dep_off; volatile u32 *tgt;
+    u32 tgt_off, tgt_pitch, dep_off; volatile u32 *tgt, *dep;
+    int dep_ui_chan;              /* 1: Z24S8 stencil in B (.b); 2: in A (.a); 0: off/untested */
     u8 *snap; u32 snap_off; u32 snap_seq[HWR_NSNAP]; int slot;
     u8 *nat; u32 nat_off;         /* native VRAM (full mode) */
     u8 *tgt_read; u32 tgt_read_off; int tgt_read_ok; u32 fb_syncs;  /* lazy shadow of the upscaled target:
@@ -305,6 +306,7 @@ static int alloc_once(void)
     R.rbdep = (u8 *)memalign(1024 * 1024, 1024 * 1024);
     if (!tgt || !dep || !R.snap || !R.nat || !R.ndep || !R.vring || !R.stg || !R.rb || !R.rbdep) { logf_("hwr: out of memory\n"); return 0; }
     R.tgt = (volatile u32 *)tgt;
+    R.dep = (volatile u32 *)dep;
     rsxAddressToOffset(tgt, &R.tgt_off);
     rsxAddressToOffset(dep, &R.dep_off);
     rsxAddressToOffset(R.nat, &R.nat_off);
@@ -546,42 +548,6 @@ static void set_blend(int b)
     rsxSetBlendEnable(rsx_ctx, GCM_TRUE);
 }
 
-static void set_blend_fi(int b, int tag)
-{
-    if (tag < 0) { set_blend(b); return; }
-    switch (b) {
-    case HWR_BLEND_NONE:
-        rsxSetBlendColor(rsx_ctx, tag ? 0xff000000u : 0x00000000u, 0);
-        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
-        rsxSetBlendFunc(rsx_ctx, GCM_ONE, GCM_ZERO, GCM_CONSTANT_ALPHA, GCM_ZERO);
-        break;
-    case HWR_BLEND_AVG:
-        rsxSetBlendColor(rsx_ctx, tag ? 0xff808080u : 0x00808080u, 0);
-        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
-        rsxSetBlendFunc(rsx_ctx, GCM_CONSTANT_COLOR, GCM_CONSTANT_COLOR,
-                        tag ? GCM_CONSTANT_ALPHA : GCM_ZERO, tag ? GCM_ZERO : GCM_ONE);
-        break;
-    case HWR_BLEND_ADD:
-        if (tag) rsxSetBlendColor(rsx_ctx, 0xff000000u, 0);
-        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
-        rsxSetBlendFunc(rsx_ctx, GCM_ONE, GCM_ONE,
-                        tag ? GCM_CONSTANT_ALPHA : GCM_ZERO, tag ? GCM_ZERO : GCM_ONE);
-        break;
-    case HWR_BLEND_SUB:
-        if (tag) rsxSetBlendColor(rsx_ctx, 0xff000000u, 0);
-        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_REVERSE_SUBTRACT, GCM_FUNC_ADD);
-        rsxSetBlendFunc(rsx_ctx, GCM_ONE, GCM_ONE,
-                        tag ? GCM_CONSTANT_ALPHA : GCM_ZERO, tag ? GCM_ZERO : GCM_ONE);
-        break;
-    case HWR_BLEND_ADDQ:
-        rsxSetBlendColor(rsx_ctx, tag ? 0xff404040u : 0x00404040u, 0);
-        rsxSetBlendEquation(rsx_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
-        rsxSetBlendFunc(rsx_ctx, GCM_CONSTANT_COLOR, GCM_ONE,
-                        tag ? GCM_CONSTANT_ALPHA : GCM_ZERO, tag ? GCM_ZERO : GCM_ONE);
-        break;
-    }
-    rsxSetBlendEnable(rsx_ctx, GCM_TRUE);
-}
 static void nat_format(int one)
 {
     gcmSurface sf; int i;
@@ -610,6 +576,7 @@ static void nat_format(int one)
    filters at all, and only textured programs; sprites use sprite_texfilter,
    everything else uses texfilter. Flat/copy/self alias nearest anyway. */
 static int self_testing;   /* the self-test runs: its ops are drawn unfiltered (else their texels blend and the test fails) */
+static int self_test_ui;   /* tests writing o->sprite into R.dep stencil bit 1 cleanly */
 static int op_filt(const hwr_op *o)
 {
     int base = o->prog & 7, cfgf;
@@ -669,6 +636,7 @@ static void flush_stp(const hwr_op *ops, int native, int *prog, int *filt, signe
     rsxSetDepthFunc(rsx_ctx, GCM_EQUAL);
     rsxSetDepthWriteEnable(rsx_ctx, GCM_FALSE);
     rsxSetStencilFunc(rsx_ctx, GCM_ALWAYS, 1, 1);
+    rsxSetStencilMask(rsx_ctx, 0x01);
     for (k = 0; k < npend; k++) {
         const hwr_op *o = &ops[pend[k]];
         int p = o->prog >= HWR_PROG_MCHK && o->prog < HWR_PROG_SELF ? HWR_PROG_BASE(o->prog) : o->prog;
@@ -698,7 +666,9 @@ static void draw_ops(const hwr_op *ops, int nops, int native)
     signed char boundf[16];                 /* LINEAR (1) or NEAREST (0) on each unit (-1 unknown) */
     memset(bound, -1, sizeof bound);
     memset(boundf, -1, sizeof boundf);
-    int um = R.mask_used;                   /* each surface's own mask plane (stencil) */
+    int um = R.mask_used;                   /* each surface's own mask plane (stencil bit 0) */
+    int ui_s = !native && (self_test_ui || (cfg.frame_interp && !self_testing && R.dep_ui_chan));
+    u32 smask = (um ? 1u : 0u) | (ui_s ? 2u : 0u);
     {   /* the vertex program, loaded again only when something else used the RSX's
            vertex program slot; the pass is its "native" constant (cheap to change) */
         float nv[4] = { native ? 1.f : 0.f, 0.f, 0.f, 0.f };
@@ -721,30 +691,32 @@ static void draw_ops(const hwr_op *ops, int nops, int native)
         rsxSetClearDepthStencil(rsx_ctx, 0);
         rsxClearSurface(rsx_ctx, GCM_CLEAR_Z);
     }
-    if (um) {
+    if (um || ui_s) {
         /* Mask bits in each surface's stencil, once the game uses the mask check.
            Upscaled: at 3x one native pixel is 9 target pixels, and in a cut-out
            texture (leaves) they need not agree, so a check against the native VRAM
            fogged leaf pixels twice (white) or not at all (dark). Native: the check
            read bit 15 from the native VRAM as a texture, which needed a barrier before
            every mask-checked primitive over fresh drawing (Silent Hill: up to 66 a
-           frame, the RSX starved). The stencil holds each pixel's bit 15: every draw
-           writes its value (1 for the mask-set flag and STP texels of semi-transparent
+           frame, the RSX starved). The stencil holds each pixel's bit 15 (bit 0): every
+           draw writes its value (1 for the mask-set flag and STP texels of semi-transparent
            draws), opaque textured draws a second time with the alpha test where the
            texel's STP bit is set (depth EQUAL: only where that triangle is on top),
            copies from the native VRAM set it from the copied bit 15 (in the native
            pass only the stencil: uploads), and mask-checked draws pass only where it
-           is 0. */
-        rsxSetDepthTestEnable(rsx_ctx, GCM_TRUE);
-        rsxSetDepthWriteEnable(rsx_ctx, GCM_TRUE);
-        rsxSetDepthFunc(rsx_ctx, GCM_ALWAYS);
+           is 0. In the upscaled pass, stencil bit 1 (0x02) tracks o->sprite for frame
+           interpolation UI gating without touching R.tgt alpha (PS1 bit-15 STP). */
+        if (um) {
+            rsxSetDepthTestEnable(rsx_ctx, GCM_TRUE);
+            rsxSetDepthWriteEnable(rsx_ctx, GCM_TRUE);
+            rsxSetDepthFunc(rsx_ctx, GCM_ALWAYS);
+        }
         rsxSetTwoSidedStencilTestEnable(rsx_ctx, GCM_FALSE);
         rsxSetStencilTestEnable(rsx_ctx, GCM_TRUE);
-        rsxSetStencilMask(rsx_ctx, 0xff);
+        rsxSetStencilMask(rsx_ctx, smask);
         rsxSetStencilOp(rsx_ctx, GCM_KEEP, GCM_KEEP, GCM_REPLACE);
     }
     npend = 0;
-    int fi_gate = cfg.frame_interp && !native && !self_testing;
     for (i = 0; i < nops; i++) {
         const hwr_op *o = &ops[i];
         int p = o->prog, chk = p >= HWR_PROG_MCHK && p < HWR_PROG_SELF, v = 0;
@@ -755,15 +727,12 @@ static void draw_ops(const hwr_op *ops, int nops, int native)
             p = HWR_PROG_BASE(p);       /* the stencil does the check: */
             if (npend) {                /* the stencil bits of the draws before it first */
                 flush_stp(ops, native, &prog, &filt, bound, boundf, &sc0, &sc1, &sc2, &sc3);
+                if (ui_s) rsxSetStencilMask(rsx_ctx, smask);
                 skey = -1;
             }
         }
         { int f = op_filt(o); if (p != prog || f != filt) { prog = p; filt = f; use_prog(prog, f, bound, boundf); } }
-        {
-            int tag = fi_gate ? ((o->sprite && o->prog != 4) ? 1 : 0) : -1;
-            int bkey = o->blend | (tag >= 0 ? ((tag + 1) << 4) : 0);
-            if (bkey != blend) { blend = bkey; set_blend_fi(o->blend, tag); }
-        }
+        if (o->blend != blend) { blend = o->blend; set_blend(blend); }
         if (o->sx0 != sc0 || o->sy0 != sc1 || o->sx1 != sc2 || o->sy1 != sc3) {
             sc0 = o->sx0; sc1 = o->sy0; sc2 = o->sx1; sc3 = o->sy1;
             {   /* target rows whose centres fall inside the native rows (4.5x: fractional) */
@@ -771,12 +740,14 @@ static void draw_ops(const hwr_op *ops, int nops, int native)
                 rsxSetScissor(rsx_ctx, sc0 * SX, y0, (sc2 - sc0) * SX, y1 - y0);
             }
         }
-        if (um) {
+        if (um || ui_s) {
+            int sp = ui_s ? ((o->sprite && o->prog != 4) ? 1 : 0) : 0;
             int key;
-            v = o->mset || o->pass == 2;
-            key = (!chk ? 0 : v ? 1 : 2) * 2 + v;
+            v = um ? (o->mset || o->pass == 2) : 0;
+            key = (((!um || !chk) ? 0 : v ? 1 : 2) << 2) | (v << 1) | sp;
             if (key != skey) {                  /* (a flush sets skey = -1: it leaves ALWAYS, 1) */
-                rsxSetStencilFunc(rsx_ctx, !chk ? GCM_ALWAYS : v ? GCM_NOTEQUAL : GCM_EQUAL, v, 1);
+                int fn = (!um || !chk) ? GCM_ALWAYS : v ? GCM_NOTEQUAL : GCM_EQUAL;
+                rsxSetStencilFunc(rsx_ctx, fn, (v & 1) | (sp << 1), um ? 1 : 2);
                 skey = key;
             }
         }
@@ -792,9 +763,10 @@ static void draw_ops(const hwr_op *ops, int nops, int native)
         if (native && R.bit15) fix |= op_bit15(o);
     }
     if (npend) { flush_stp(ops, native, &prog, &filt, bound, boundf, &sc0, &sc1, &sc2, &sc3); blend = -1; }
-    if (um) {
+    if (um || ui_s) {
         rsxSetStencilTestEnable(rsx_ctx, GCM_FALSE);
-        if (!native) {
+        rsxSetStencilMask(rsx_ctx, 0xff);
+        if (!native && um) {
             rsxSetDepthTestEnable(rsx_ctx, GCM_FALSE);
             rsxSetDepthWriteEnable(rsx_ctx, GCM_FALSE);
         }
@@ -1899,6 +1871,42 @@ static int self_test_(int full)
             logf_("hwr self-test (full mode): upscaled feedback (MODE 3 -> R.tgt_read): %s\n",
                   R.tgt_read_ok ? "OK" : "failed, using native VRAM");
         }
+        {   /* Determine which A8R8G8B8 byte holds linear Z24S8 stencil bit 1 (0x02) for UI gating */
+            hwr_vtx sv[6]; hwr_op so;
+            int px = 4 * R.SX + R.SX / 2, save_um = R.mask_used;
+            u32 d0, d1, diff;
+            float qx[6] = { 0, 1, 0, 1, 0, 1 }, qy[6] = { 0, 0, 1, 0, 1, 1 };
+            memset(sv, 0, sizeof sv); memset(&so, 0, sizeof so);
+            for (i = 0; i < 6; i++) {
+                hwr_vtx *o = &sv[i];
+                o->x = 8 * qx[i]; o->y = 19 + qy[i];
+                o->r = 128; o->g = 128; o->b = 128; o->raw = 1;
+            }
+            so.blend = HWR_BLEND_NONE; so.prog = 0;
+            so.sx0 = 0; so.sy0 = 0; so.sx1 = 1024; so.sy1 = 512;
+            so.first = 0; so.count = 6;
+            R.mask_used = 0;
+            self_test_ui = 1;
+            so.sprite = 0;
+            rsxr_submit(&R.base, &so, 1, sv, 6);
+            if (!drain()) { R.mask_used = save_um; self_test_ui = 0; R.dep_ui_chan = 0; return 1; }
+            d0 = R.dep[(int)(19.5f * R.SY) * (R.tgt_pitch / 4) + px];
+            so.sprite = 1;
+            rsxr_submit(&R.base, &so, 1, sv, 6);
+            self_test_ui = 0;
+            R.mask_used = save_um;
+            if (!drain()) { R.dep_ui_chan = 0; return 1; }
+            d1 = R.dep[(int)(19.5f * R.SY) * (R.tgt_pitch / 4) + px];
+            diff = d1 ^ d0;
+            if (diff == 0x00000002u && (d1 & 2u)) R.dep_ui_chan = 1;
+            else if (diff == 0x02000000u && (d1 & 0x02000000u)) R.dep_ui_chan = 2;
+            else {
+                R.dep_ui_chan = 0;
+                logf_("hwr self-test: Z24S8 UI stencil chan unknown: s0=%08x s1=%08x\n", d0, d1);
+            }
+            logf_("hwr self-test (full mode): Z24S8 UI stencil channel: %s\n",
+                  R.dep_ui_chan == 1 ? "B" : R.dep_ui_chan == 2 ? "A" : "off");
+        }
     }
     if (!bad_total) logf_("hwr self-test (%s mode): all paths match the PS1\n", full ? "full" : "hybrid");
     return bad_total;
@@ -2346,6 +2354,7 @@ void hooks_draw_gpu_frame(void)
 {
     float TW = 1024.f * HWR_MAXS, TH = (float)HWR_ROWS, SX = (float)R.SX, SY = R.SY;
     video_set_dither(cfg.dithering, TW / SX, TH / SY);
+    video_set_rsx_ui_dep(R.dep_ui_chan ? R.dep_off : 0, R.dep_ui_chan);
     video_draw_rsx_texture(R.tgt_off, 1024 * HWR_MAXS, HWR_ROWS, R.tgt_pitch,
                            R.px * SX / TW, R.py * SY / TH, (R.px + R.pw) * SX / TW, (R.py + R.ph) * SY / TH);
     apply_scale();

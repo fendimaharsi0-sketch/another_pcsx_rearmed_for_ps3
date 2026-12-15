@@ -150,6 +150,7 @@ void video_draw_rsx_texture(uint32_t offset, unsigned tex_w, unsigned tex_h, siz
 /* PS1 dither pattern on the RSX renderer's picture: native_w/h = PS1 pixels
    across the whole texture passed to video_draw_rsx_texture */
 void video_set_dither(int on, float native_w, float native_h);
+void video_set_rsx_ui_dep(uint32_t dep_off, int chan);
 void video_redraw_quick(int on);   /* menus: redraw the game picture without the smoothing passes */
 void video_set_frame_fresh(int fresh, int runs);
 void video_interp_reset(void);

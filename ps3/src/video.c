@@ -73,9 +73,10 @@ static rsxFragmentProgram *fp_blit, *fp_fxaa, *fp_blitd, *fp_fxaad, *fp_color, *
 /* + with the Colour setting's matrix (blit, blitd, sharp, sharpd), and the picture
    filters of post.fcg (POST_* - 1; quad_clip prog bits 8..11) */
 enum { POST_CRT = 1, POST_CRT_FLAT, POST_SCANLINES, POST_LCD, POST_DEDITHER, POST_SHARPEN, POST_CRT_CURVE_LITE, POST_CRT_FLAT_LITE, POST_N = POST_CRT_FLAT_LITE };
-static rsxFragmentProgram *fp_col[4], *fp_post[POST_N], *fp_interp;
+static rsxFragmentProgram *fp_col[4], *fp_post[POST_N], *fp_interp, *fp_blitui;
 static u32 fp_col_off[4], fp_post_off[POST_N], fp_interp_off, fi_prev_unit, fi_cur_unit, fi_vec_unit;
-static int fi_prog_ok;
+static u32 fp_blitui_off, blitui_tex_unit, blitui_dep_unit, fi_dep_off;
+static int fi_prog_ok, fp_blitui_ok, fi_dep_chan;
 static float cmat[3][4];   /* the Colour setting's matrix, by columns (colour_matrix) */
 static float fi_m0[4], fi_m1[4];
 static int fxaa_test(void);
@@ -257,6 +258,16 @@ int video_init(void)
             a = rsxFragmentProgramGetAttrib(fp_interp, "vec_tex");  fi_vec_unit  = a ? a->index : 2;
             fi_prog_ok = 1;
         } else logf_("video: frame interpolation shader failed to load, interp off\n");
+    }
+    {   /* Extract RSX HWR Z24S8 stencil bit 1 UI mask into fi.buf.A without touching R.tgt.A */
+        rsxProgramAttrib *a;
+        u32 u;
+        fp_blitui = (rsxFragmentProgram *)blit_ui_fpo;
+        if ((fp_blitui_off = load_fp(fp_blitui, &u, NULL))) {
+            a = rsxFragmentProgramGetAttrib(fp_blitui, "tex");     blitui_tex_unit = a ? a->index : 0;
+            a = rsxFragmentProgramGetAttrib(fp_blitui, "dep_tex"); blitui_dep_unit = a ? a->index : 1;
+            fp_blitui_ok = 1;
+        } else logf_("video: blit_ui shader failed to load, HWR UI gate off\n");
     }
 
     if (!fxaa_test()) {
@@ -568,13 +579,13 @@ void video_redraw_quick(int on) { quick = on; }
 static void quad_clip(float X0, float Y0, float X1, float Y1, float u0, float v0, float u1, float v1,
                       float tx, float ty, int prog)
 {
-    int fxaa = prog & 1, dith = (prog & 2) != 0, sharp = (prog & 8) != 0, interp = (prog & 32) != 0, post = (prog >> 8) & 15;
-    int col = !interp && ((prog & 16) || post);
+    int fxaa = prog & 1, dith = (prog & 2) != 0, sharp = (prog & 8) != 0, interp = (prog & 32) != 0, blitui = (prog & 64) != 0, post = (prog >> 8) & 15;
+    int col = !interp && !blitui && ((prog & 16) || post);
     float n0 = u0 * dith_nw, n1 = u1 * dith_nw, m0 = v0 * dith_nh, m1 = v1 * dith_nh;
     static const float ident[3][4] = { { 1.f, 0.f, 0.f, 0.f }, { 0.f, 1.f, 0.f, 0.f }, { 0.f, 0.f, 1.f, 0.f } };
     const float (*c)[4] = col ? (const float (*)[4])cmat : ident;
     float cp[3][4];
-    if (interp) {
+    if (interp || blitui) {
         memcpy(cp[0], fi_m0, 16);
         memcpy(cp[1], fi_m1, 16);
         memset(cp[2], 0, 16);
@@ -614,6 +625,7 @@ static void quad_clip(float X0, float Y0, float X1, float Y1, float u0, float v0
     rsxLoadVertexProgram(rsx_ctx, post ? vp_post : vp, post ? vp_post_ucode : vp_ucode);
     video_vp_epoch++;          /* the hardware renderer reloads its own program */
     if (interp) rsxLoadFragmentProgramLocation(rsx_ctx, fp_interp, fp_interp_off, GCM_LOCATION_RSX);
+    else if (blitui) rsxLoadFragmentProgramLocation(rsx_ctx, fp_blitui, fp_blitui_off, GCM_LOCATION_RSX);
     else if (prog & 4) rsxLoadFragmentProgramLocation(rsx_ctx, dith ? fp_colord : fp_color, dith ? fp_colord_off : fp_color_off, GCM_LOCATION_RSX);
     else if (fxaa) rsxLoadFragmentProgramLocation(rsx_ctx, dith ? fp_fxaad : fp_fxaa, dith ? fp_fxaad_off : fp_fxaa_off, GCM_LOCATION_RSX);
     else if (post) rsxLoadFragmentProgramLocation(rsx_ctx, fp_post[post - 1], fp_post_off[post - 1], GCM_LOCATION_RSX);
@@ -1053,17 +1065,24 @@ static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
             fi.py_idx ^= 1;
         }
 
-        int mask_now = (*loc == GCM_LOCATION_RSX && cfg_rsx_on()) ? 1 : 0;
+        int mask_now = (*loc == GCM_LOCATION_RSX && cfg_rsx_on() && fi_dep_off && fi_dep_chan && fp_blitui_ok) ? 1 : 0;
         int do_search = fi.count >= 1 && cw == fi.cw && ch == fi.ch && mask_now == fi.has_mask;
         fi.has_mask = mask_now;
         fi.cw = cw; fi.ch = ch;
         fi.seq = fi.seq % 65535 + 1;
 
-        /* 1. Capture cropped picture into fi.buf[cap_idx] (canonical R,G,B) */
+        /* 1. Capture cropped picture into fi.buf[cap_idx] (canonical R,G,B + optional Stencil bit 1 UI mask in A) */
         fi_surface(GCM_LOCATION_RSX, fi.buf_off[fi.cap_idx], FI_PITCH,
                    GCM_LOCATION_RSX, fi.out_off, FI_PITCH, cw, ch);
-        bind_texture(blit_unit, *loc, *off, *tw, *th, *pitch, (cw < sw || ch < sh) ? 1 : 0, *swap_rb);
-        quad_clip(-1.f, 1.f, 1.f, -1.f, *u0, *v0, *u1, *v1, 1.f / *tw, 1.f / *th, 0);
+        if (mask_now) {
+            fi_m0[0] = (float)fi_dep_chan;
+            bind_texture(blitui_tex_unit, *loc, *off, *tw, *th, *pitch, (cw < sw || ch < sh) ? 1 : 0, *swap_rb);
+            bind_texture(blitui_dep_unit, GCM_LOCATION_RSX, fi_dep_off, *tw, *th, *pitch, 0, 0);
+            quad_clip(-1.f, 1.f, 1.f, -1.f, *u0, *v0, *u1, *v1, 1.f / *tw, 1.f / *th, 64);
+        } else {
+            bind_texture(blit_unit, *loc, *off, *tw, *th, *pitch, (cw < sw || ch < sh) ? 1 : 0, *swap_rb);
+            quad_clip(-1.f, 1.f, 1.f, -1.f, *u0, *v0, *u1, *v1, 1.f / *tw, 1.f / *th, 0);
+        }
 
         /* 2. Downsample 320x240 directly to Cell memory and flush asynchronously for SPU */
         fi_surface(GCM_LOCATION_CELL, fi.cell_off, INTERP_W * 4,
@@ -1431,9 +1450,16 @@ out:
     }
 }
 
+void video_set_rsx_ui_dep(uint32_t dep_off, int chan)
+{
+    fi_dep_off = dep_off;
+    fi_dep_chan = chan;
+}
+
 void video_draw_frame(const void *pix, unsigned w, unsigned h, size_t pitch)
 {
     u32 off;
+    fi_dep_off = 0; fi_dep_chan = 0;
     if (!pix || !w || !h) return;
     if ((const u8 *)pix < frames || (const u8 *)pix >= frames + 2 * FRAME_SIZE) {
         /* the core used its own buffer: copy into the one the RSX is not reading */

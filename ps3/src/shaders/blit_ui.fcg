@@ -1,0 +1,14 @@
+/* Captures R.tgt RGB + R.dep Stencil Bit 1 (0x02, HW sprite/UI tag) into fi.buf.
+ * Keeps R.tgt.A untouched so MODE=3 upscaled framebuffer feedback keeps bit-15.
+ * m0.x = 1.0 reads .b (big-endian Z24S8), m0.x = 2.0 reads .a (S8Z24). */
+uniform sampler2D tex;
+uniform sampler2D dep_tex;
+
+float4 main(float2 uv : TEXCOORD0, float4 m0 : TEXCOORD5) : COLOR
+{
+    float3 rgb = tex2D(tex, uv).rgb;
+    float4 d = tex2D(dep_tex, uv);
+    float s = floor((m0.x > 1.5f ? d.a : d.b) * 255.0f + 0.5f);
+    float b1 = s - 4.0f * floor(s * 0.25f);
+    return float4(rgb, step(1.5f, b1));
+}
