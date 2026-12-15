@@ -845,11 +845,13 @@ int game_dump_vram(void) { return hooks_dump_vram(game_name[0] ? game_name : "un
    all 6 when neither is active). Frame interpolation needs only 1 SPU (5 left
    for the polygon renderer) when FMV/smoothing are off. Under the RSX or PPU
    software renderers the polygon renderer is off, so workers take all 6 SPUs. */
+static int fmv_suppress_fi(void) { return fmv.active && fmv.busy >= 3; }
+
 static void spu_budget(void)
 {
     int spu_on = cfg_spu_on();
     int two_spu = (cfg.filter == FILTER_FXAA_SPU) || (cfg.spu_mdec && fmv.active && !fmv.skipping);
-    int interp_up = cfg.frame_interp && !fmv.skipping && cfg.speed_limit != 2;
+    int interp_up = cfg.frame_interp && !fmv.skipping && !fmv_suppress_fi() && cfg.speed_limit != 2;
     int mdec_up = two_spu || interp_up;
     int want_mdec = mdec_up ? (spu_on ? (two_spu ? 2 : 1) : spr_max_spu()) : 0;
     int want_poly = spu_on ? (spr_max_spu() - want_mdec) : 0;
@@ -1246,6 +1248,7 @@ static void run_game(const char *path)
            wait for the previous flip, if any, comes when this one is queued) */
         video_begin();
         WHERE("drawing frame");
+        video_interp_set_fmv(fmv_suppress_fi());
         if (fmv.skipping || cfg.speed_limit == 2) {
             video_interp_reset();
             video_set_frame_fresh(0, 0);

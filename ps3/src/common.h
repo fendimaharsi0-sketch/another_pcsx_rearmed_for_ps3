@@ -153,6 +153,7 @@ void video_set_dither(int on, float native_w, float native_h);
 void video_set_rsx_ui_dep(uint32_t dep_off, int chan);
 void video_redraw_quick(int on);   /* menus: redraw the game picture without the smoothing passes */
 void video_set_frame_fresh(int fresh, int runs);
+void video_interp_set_fmv(int fmv_on);
 void video_interp_reset(void);
 int  video_interp_frame_shown(void);
 void video_interp_stats(unsigned *warps, unsigned *cuts, unsigned *timeouts);
