@@ -898,12 +898,20 @@ static struct {
     volatile u32 *label;
     int ok, fresh, runs, count, cut, search_done, cap_idx, old_idx, py_idx, last_mode, has_mask;
     int dup_cnt, sub, active_k, slow_streak, out_shown;
-    int win_vsync, win_fresh, hi_fps_secs, bypass_hi;
+    int win_vsync, win_fresh, hi_fps_secs, bypass_hi, bypass_fmv;
     unsigned cw, ch, seq, warps, cuts, timeouts;
     uint32_t sad_x256;
 } fi = { .cap_idx = -1, .active_k = 2 };
 
 void video_set_frame_fresh(int fresh, int runs) { fi.fresh = fresh; fi.runs = runs; fi.out_shown = 0; }
+void video_interp_set_fmv(int fmv_on)
+{
+    int on = fmv_on ? 1 : 0;
+    if (on != fi.bypass_fmv) {
+        if (on) video_interp_reset();
+        fi.bypass_fmv = on;
+    }
+}
 int  video_interp_frame_shown(void) { return fi.out_shown; }
 void video_interp_stats(unsigned *warps, unsigned *cuts, unsigned *timeouts)
 {
@@ -1011,7 +1019,7 @@ static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
         fi.last_mode = cfg.frame_interp;
         video_interp_reset();
     }
-    if (!cfg.frame_interp || quick) return 0;
+    if (!cfg.frame_interp || fi.bypass_fmv || quick) return 0;
 
     sw = (unsigned)((*u1 - *u0) * *tw + 0.5f);
     sh = (unsigned)((*v1 - *v0) * *th + 0.5f);
