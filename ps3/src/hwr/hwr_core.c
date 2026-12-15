@@ -1294,7 +1294,8 @@ static void do_poly(const uint32_t *l, const uint32_t *end)
         nt = 0;
         if (!too_big(&p[0], &p[1], &p[2])) { t[nt++] = p[0]; t[nt++] = p[1]; t[nt++] = p[2]; }
         if (quad && !too_big(&p[1], &p[2], &p[3])) { t[nt++] = p[1]; t[nt++] = p[2]; t[nt++] = p[3]; }
-        if (has_sub) rect = 0;
+        if (has_sub) { rect = 0; spr = 0; }
+        if (nt > 0 && t[0].ow > 0.f) spr = 0;
     }
     if (!hwr_sprites_apart) spr = 0;
     if (tex && !s1) poly_uv_dir(t, nt, &sdx, &sdy);
@@ -1440,7 +1441,7 @@ static void do_rect(const uint32_t *l, const uint32_t *end)
         if (!prepare(tex, tmpl.mode, ta[0], ta[1], ta[2], ta[3], ca[0], ca[1], ca[2])) return;
     }
     if (!mask_prepare(t, 6, sc)) return;
-    cur_spr = tex && hwr_sprites_apart; /* a textured sprite */
+    cur_spr = (tex || (w < 256 && h < 192)) && hwr_sprites_apart; /* UI / sprite rect */
     emit(t, 6, semi, tex, sc);
     grow_bbox(t, 6, sc);
     hwr_stats.prims++;

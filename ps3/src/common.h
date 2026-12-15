@@ -151,8 +151,10 @@ void video_draw_rsx_texture(uint32_t offset, unsigned tex_w, unsigned tex_h, siz
    across the whole texture passed to video_draw_rsx_texture */
 void video_set_dither(int on, float native_w, float native_h);
 void video_redraw_quick(int on);   /* menus: redraw the game picture without the smoothing passes */
-void video_set_frame_fresh(int fresh);
+void video_set_frame_fresh(int fresh, int runs);
 void video_interp_reset(void);
+int  video_interp_frame_shown(void);
+void video_interp_stats(unsigned *warps, unsigned *cuts, unsigned *timeouts);
 /* CPU-drawn overlay (menu, messages): 1280x720 ARGB, alpha blended on top */
 uint32_t *video_overlay(void);
 void video_overlay_clear(void);

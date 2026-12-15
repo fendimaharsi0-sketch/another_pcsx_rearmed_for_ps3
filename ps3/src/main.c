@@ -627,13 +627,16 @@ static void slow_frame_check(const struct frame_snap *a, u64 us)
 /* only touches a small box, so it costs next to nothing per frame */
 /* fps: new pictures the game drew per second; speed: emulation speed (100% = the
    PS1's 50/60 frames per second; a game can draw fewer pictures at full speed) */
-static void fps_overlay(double fps, double speed)
+static void fps_overlay(double fps, double out_fps, double speed)
 {
     static char last[48];
     static int last_border = -1;
     static unsigned last_gen;
     char b[48];
-    snprintf(b, sizeof b, "%.1f fps  speed %.0f%%", fps, speed);
+    if (cfg.frame_interp && out_fps > fps + 0.5)
+        snprintf(b, sizeof b, "%.1f/%.1f fps  speed %.0f%%", fps, out_fps, speed);
+    else
+        snprintf(b, sizeof b, "%.1f fps  speed %.0f%%", fps, speed);
     int border = video_overlay_border();
     /* unchanged (the numbers change about once a second): the overlay keeps it, and
        leaving it alone spares waiting for the RSX before writing it */
@@ -1108,11 +1111,11 @@ static void run_game(const char *path)
     struct retro_game_info gi = { path, NULL, 0, NULL };
     struct retro_system_av_info av;
     struct { int on, strikes; unsigned misses, resumes, tail, tail_peak; u64 last, t0, calm_t, win_t, on_t, peak[2]; } ll = { 0 };
-    double acc = 0.0, disp_hz = 59.94, fps_shown = 0.0, speed_shown = 100.0;
+    double acc = 0.0, disp_hz = 59.94, fps_shown = 0.0, out_fps_shown = 0.0, speed_shown = 100.0;
     unsigned speed_runs = 0;                /* core frames run since the last FPS update */
     u64 pace_t = 0;                         /* time of the last pacing step (0: start over) */
     u64 last_flip, fps_t0;
-    unsigned fps_frames = 0, emu_runs = 0;
+    unsigned fps_frames = 0, fps_out_frames = 0, emu_runs = 0;
     u64 emu_us = 0, emu_max = 0, prof0[2] = { 0, 0 };
     double tb_ms = 1000.0 / (double)sysGetTimebaseFrequency();
     int combo_held = 0, notice_frames = 0;
@@ -1304,13 +1307,14 @@ static void run_game(const char *path)
         WHERE("drawing frame");
         if (fmv.skipping || cfg.speed_limit == 2) {
             video_interp_reset();
-            video_set_frame_fresh(0);
+            video_set_frame_fresh(0, 0);
         } else {
-            video_set_frame_fresh(frame.fresh);
+            video_set_frame_fresh(frame.fresh, runs);
         }
         draw_current_frame();
-        if (frame.fresh) { frame.fresh = 0; fps_frames++; }
-        if (cfg.show_fps) { fps_overlay(fps_shown, speed_shown); video_draw_overlay_rows(8, 42); }
+        if (frame.fresh) { frame.fresh = 0; fps_frames++; fps_out_frames++; }
+        else if (cfg.frame_interp && video_interp_frame_shown()) { fps_out_frames++; }
+        if (cfg.show_fps) { fps_overlay(fps_shown, out_fps_shown, speed_shown); video_draw_overlay_rows(8, 42); }
         {   /* renderer notice: the first 6 seconds of a game */
             static const char *shown_notice;
             const char *n = notice_frames < 360 ? hooks_gpu_notice() : NULL;
@@ -1356,8 +1360,9 @@ static void run_game(const char *path)
         if (now - fps_t0 >= 1000000) {
             static unsigned secs;
             fps_shown = fps_frames * 1e6 / (double)(now - fps_t0);
+            out_fps_shown = fps_out_frames * 1e6 / (double)(now - fps_t0);
             speed_shown = speed_runs * 1e6 / (double)(now - fps_t0) / core_fps * 100.0;
-            fps_frames = 0; speed_runs = 0; fps_t0 = now;
+            fps_frames = 0; fps_out_frames = 0; speed_runs = 0; fps_t0 = now;
             /* Feed the core's per-game dynarec-retry watchdog (database.c):
                it only arms for games in its table (CTR) and restarts
                Lightrec if speed stays under 50% for 3 s under Dynarec.
@@ -1384,6 +1389,11 @@ static void run_game(const char *path)
                 }
                 prof0[0] = gpulib_prof_ticks[0]; prof0[1] = gpulib_prof_ticks[1];
                 if (frame.gpu || spr_active()) hooks_log_gpu_stats();
+                if (cfg.frame_interp) {
+                    unsigned iw, ic, it;
+                    video_interp_stats(&iw, &ic, &it);
+                    logf_("interp: %u warped, %u scene-cuts, %u timeouts (10 s)\n", iw, ic, it);
+                }
                 if (cfg.debug_log && lightrec_debug_counts) {   /* dynarec totals so far */
                     u32 c[10]; u64 t[12];
                     lightrec_debug_counts(c, t);

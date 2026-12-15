@@ -841,7 +841,7 @@ static int draw_spu_aa(u8 loc, u32 off, unsigned tw, unsigned th, u32 pitch,
         sa.pending = 0; sa.stall = 0;
         if (r < 0) logf_("video: SPU smoothing missed the RSX's label\n");
         if (r > 0 && sa.w == W && sa.h == H) {
-            bind_texture(cc ? color_unit : blit_unit, GCM_LOCATION_CELL, sa.off + sa.size, W, H, AA_PITCH, 0, swap_rb);
+            bind_texture(cc ? color_unit : blit_unit, GCM_LOCATION_CELL, sa.off + sa.size, W, H, AA_PITCH, 0, 0);
             quad(x0, y0, x0 + W, y0 + H, 0.f, 0.f, 1.f, 1.f, 1.f / W, 1.f / H, (cc ? 4 : 0) | cf);
             shown_out = 1;
         }
@@ -850,9 +850,9 @@ static int draw_spu_aa(u8 loc, u32 off, unsigned tw, unsigned th, u32 pitch,
         bind_texture(cc ? color_unit : blit_unit, loc, off, tw, th, pitch, 1, swap_rb);
         quad(x0, y0, x1, y1, u0, v0, u1, v1, 1.f / tw, 1.f / th, (cc ? (4 | d) : d) | cf);
     }
-    /* this frame, scaled to the screen, into IN for the SPUs (channels as they are) */
+    /* this frame, scaled to the screen, into IN for the SPUs in canonical R,G,B */
     sa_surface(W, H);
-    bind_texture(blit_unit, loc, off, tw, th, pitch, 1, 0);
+    bind_texture(blit_unit, loc, off, tw, th, pitch, 1, swap_rb);
     quad_clip(-1.f, 1.f, 1.f, -1.f, u0, v0, u1, v1, 1.f / tw, 1.f / th, d);
     sa.seq = sa.seq % 65535 + 1;
     rsxSetWriteBackendLabel(rsx_ctx, AA_LABEL, sa_label_value(sa.seq));
@@ -884,19 +884,27 @@ static struct {
     u8 *cell;
     u32 cell_off;
     volatile u32 *label;
-    int ok, fresh, count, cut, search_done, cap_idx, old_idx, py_idx, last_mode;
-    int dup_cnt, sub, active_k, sixty_streak;
-    unsigned cw, ch, seq;
+    int ok, fresh, runs, count, cut, search_done, cap_idx, old_idx, py_idx, last_mode, has_mask;
+    int dup_cnt, sub, active_k, slow_streak, out_shown;
+    int win_vsync, win_fresh, hi_fps_secs, bypass_hi;
+    unsigned cw, ch, seq, warps, cuts, timeouts;
     uint32_t sad_x256;
 } fi = { .cap_idx = -1, .active_k = 2 };
 
-void video_set_frame_fresh(int fresh) { fi.fresh = fresh; }
+void video_set_frame_fresh(int fresh, int runs) { fi.fresh = fresh; fi.runs = runs; fi.out_shown = 0; }
+int  video_interp_frame_shown(void) { return fi.out_shown; }
+void video_interp_stats(unsigned *warps, unsigned *cuts, unsigned *timeouts)
+{
+    *warps = fi.warps; *cuts = fi.cuts; *timeouts = fi.timeouts;
+    fi.warps = fi.cuts = fi.timeouts = 0;
+}
 
 void video_interp_reset(void)
 {
     spu_interp_wait(12000, NULL);
-    fi.count = 0; fi.cut = 0; fi.search_done = 0;
-    fi.dup_cnt = 0; fi.sub = 0; fi.active_k = 2; fi.sixty_streak = 0;
+    fi.count = 0; fi.cut = 0; fi.search_done = 0; fi.has_mask = 0; fi.out_shown = 0;
+    fi.dup_cnt = 0; fi.sub = 0; fi.active_k = 2; fi.slow_streak = 0;
+    fi.win_vsync = 0; fi.win_fresh = 0; fi.hi_fps_secs = 0; fi.bypass_hi = 0;
     fi.cap_idx = -1; fi.old_idx = 0; fi.py_idx = 0; fi.cw = fi.ch = 0;
 }
 
@@ -949,9 +957,9 @@ static void fi_bind_interp(unsigned cw, unsigned ch, float t)
 {
     float u1 = (float)cw / FI_W, v1 = (float)ch / FI_H;
     fi_m0[0] = t;
-    fi_m0[1] = 0.0f;
-    fi_m0[2] = u1 * (1.0f / (4.0f * INTERP_W));
-    fi_m0[3] = v1 * (1.0f / (4.0f * INTERP_H));
+    fi_m0[1] = fi.has_mask ? 1.0f : 0.0f;
+    fi_m0[2] = u1 * (1.0f / (3.0f * INTERP_W));
+    fi_m0[3] = v1 * (1.0f / (3.0f * INTERP_H));
     fi_m1[0] = (float)FI_W / (float)cw;
     fi_m1[1] = (float)FI_H / (float)ch;
     fi_m1[2] = ((float)cw - 0.5f) / FI_W;
@@ -999,23 +1007,40 @@ static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
     cw = sw > FI_W ? FI_W : sw;
     ch = sh > FI_H ? FI_H : sh;
 
+    /* Detect stable 50-60fps games over 1s (60 VSync) windows; keep interpolation on below 48fps */
+    if (fi.fresh && fi.runs <= 1) fi.win_fresh++;
+    if (++fi.win_vsync >= 60) {
+        if (fi.win_fresh >= 48) {
+            if (++fi.hi_fps_secs >= 2) fi.bypass_hi = 1;
+        } else {
+            fi.hi_fps_secs = 0;
+            fi.bypass_hi = 0;
+        }
+        fi.win_vsync = 0;
+        fi.win_fresh = 0;
+    }
+
     if (fi.fresh) {
         int period = fi.dup_cnt + 1;
         fi.dup_cnt = 0;
-        if (period == 1) {
-            fi.sixty_streak++;
-            if (fi.sixty_streak >= 6) fi.active_k = 1;
-        } else {
-            fi.sixty_streak = 0;
-            fi.active_k = period > 4 ? 4 : period;
+        if (period >= 2) {
+            int k = period > 4 ? 4 : period;
+            if (k == 2) {
+                fi.slow_streak = 0;
+                fi.active_k = 2;
+            } else if (fi.active_k == 2 && k == 3 && ++fi.slow_streak < 2) {
+                /* keep 30fps cadence on a single 1-frame dip */
+            } else {
+                fi.active_k = k;
+            }
         }
         fi.sub = 0;
 
-        /* Native 60fps fast bypass once settled */
-        if (fi.active_k == 1 && fi.sixty_streak >= 8) {
+        if (fi.bypass_hi) {
             fi.count = 0; fi.cap_idx = -1;
             return 0;
         }
+        fi.out_shown = 1;
         if (!fi_alloc() || !spu_interp_available()) return 0;
 
         /* Previous SPU search finished 16-33ms ago: sync cleanly before overwriting its pyramid */
@@ -1028,7 +1053,9 @@ static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
             fi.py_idx ^= 1;
         }
 
-        int do_search = fi.count >= 1 && cw == fi.cw && ch == fi.ch;
+        int mask_now = (*loc == GCM_LOCATION_RSX && cfg_rsx_on()) ? 1 : 0;
+        int do_search = fi.count >= 1 && cw == fi.cw && ch == fi.ch && mask_now == fi.has_mask;
+        fi.has_mask = mask_now;
         fi.cw = cw; fi.ch = ch;
         fi.seq = fi.seq % 65535 + 1;
 
@@ -1068,9 +1095,11 @@ static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
             if (!spu_interp_start(&job)) fi.cut = 1;
         }
 
-        /* Smooth displays the previously captured frame (old_idx) on sub==0 while SPU searches in background */
+        /* Always display previously captured frame (old_idx) on sub==0 in Smooth mode so time stays strictly monotonic */
         if (cfg.frame_interp == 1 && fi.active_k >= 2 && do_search) show_old = 1;
     } else {
+        if (fi.dup_cnt >= 1) { fi.hi_fps_secs = 0; fi.bypass_hi = 0; }
+        if (fi.active_k < 2) fi.active_k = 2;
         fi.dup_cnt++;
         fi.sub++;
     }
@@ -1086,6 +1115,10 @@ static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
             if (fi.sub >= 1 && fi.sub < fi.active_k) {
                 t = (float)fi.sub / (float)fi.active_k;
                 need_warp = 1;
+            } else if (fi.sub == fi.active_k && fi.active_k <= 4) {
+                /* Continuous bridge if a frame unexpectedly dips by 1 extra VSync */
+                t = (fi.active_k == 2) ? 0.84f : (fi.active_k == 3 ? 0.88f : 0.90f);
+                need_warp = 1;
             }
         } else if (cfg.frame_interp == 2) {
             if (fi.sub >= 1) {
@@ -1100,16 +1133,20 @@ static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
     if (!need_warp) return 0;
 
     if (!fi.search_done) {
-        int r = spu_interp_wait(12000, &fi.sad_x256);
+        int r = spu_interp_wait(18000, &fi.sad_x256);
         if (r > 0) {
+            /* Keep interpolation continuously active; per-pixel shader handles cuts/occlusions smoothly */
             fi.search_done = 1;
-            fi.cut = (fi.sad_x256 > 2560u); /* mean SAD > 10/255: scene cut */
+            fi.cut = 0;
         } else {
             fi.cut = 1;
+            fi.timeouts++;
         }
     }
     if (fi.cut) return 0;
 
+    fi.out_shown = 1;
+    fi.warps++;
     fi_bind_interp(cw, ch, t);
     if (!downstream) {
         quad(x0, y0, x1, y1, 0.f, 0.f, (float)cw / FI_W, (float)ch / FI_H, 1.f / FI_W, 1.f / FI_H, 32);
