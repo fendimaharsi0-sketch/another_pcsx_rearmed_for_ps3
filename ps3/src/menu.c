@@ -2564,7 +2564,7 @@ static int disc_physical_insert_screen(void)
 static int disc_swap_screen(char *out_label, size_t out_len)
 {
     dswap_entry *list;
-    int n = 0, sel = 0, top = 0, swapped = 0, i, cur_physical;
+    int n = 0, sel = 0, top = 0, swapped = 0, i;
     unsigned num = 0, cur = 0;
     char curpath[1200], curlabel[256];
     const char *msg = NULL;
@@ -2582,15 +2582,15 @@ static int disc_swap_screen(char *out_label, size_t out_len)
         snprintf(curlabel, sizeof curlabel, "%s", app_game_name());
 
     /* The physical entry: the disc in the drive, listed first like the
-       game list's row 0. Shown only while the running disc is an image:
-       the current disc never appears in its own swap list, and the drive
-       entry is the current disc when the game runs from the drive.
+       game list's row 0. Shown always: while an image runs it swaps to
+       the drive, and while a physical disc runs it re-identifies the
+       drive, which is how a manual tray change gets its SYSTEM.CNF
+       verified (and the save-state bucket moved) before resuming.
        disk_iface_path returns the core's stored path for the current
        index; a physical game boots with the path "cdrom:". */
-    cur_physical = curpath[0] && !strncmp(curpath, "cdrom:", 6);
 
     /* Count first, then fill: one malloc, no realloc failure paths. */
-    if (!cur_physical) n++;
+    n++;   /* the physical entry, always */
     if (num > 1) n += (int)num;
     for (i = 0; i < ngames; i++) {
         const char *p = games[i];
@@ -2612,7 +2612,7 @@ static int disc_swap_screen(char *out_label, size_t out_len)
        The label is plain: the game list's title comes from a background
        identify thread that opens the drive with patch attempts, too heavy
        to run from the picker mid-game. */
-    if (!cur_physical) {
+    {
         dswap_entry *e = &list[n++];
         e->is_physical = 1;
         e->is_playlist = 0;
@@ -2908,7 +2908,7 @@ int menu_ingame(void)
         if (!app_game_is_bios()) qitems[N++] = 3;
         if (cfg.mc_swap) qitems[N++] = 10;
         qitems[N++] = 4; qitems[N++] = 5; qitems[N++] = 6;
-        if (cfg.cheat_enable && !app_game_is_bios() && hooks_game_serial()[0]) qitems[N++] = 7;
+        if (cfg.cheat_enable && !app_game_is_bios() && !app_game_is_exe()) qitems[N++] = 7;
         qitems[N++] = 8;
         if (cfg.vram_check) qitems[N++] = 9;
         if (!app_game_is_bios()) qitems[N++] = 11;
@@ -2919,7 +2919,10 @@ int menu_ingame(void)
         if (p & PAD_DOWN) sel = (sel + 1) % N;
         if (p & PAD_CIRCLE) { disk_iface_close_lid(); menu_name = "game list"; logf_("menu: resume\n"); return 0; }
         if (p & PAD_CROSS) {
-            switch (qitems[sel]) {
+            int act = qitems[sel];
+            if (!app_game_is_bios() && !app_game_is_exe() && !hooks_game_serial()[0] && (act == 1 || act == 2 || act == 7)) {
+                msg = "Disc not identified yet";
+            } else switch (act) {
             case 0: disk_iface_close_lid(); menu_name = "game list"; logf_("menu: resume\n"); return 0;
             case 1:
                 if (states_page(1, &slot)) {
@@ -3009,7 +3012,9 @@ int menu_ingame(void)
             }
             else snprintf(line, sizeof line, "%s", items[a]);   /* Quit, Dump: plain labels */
             if (i == sel) sel_fill(305, y - 7, 670, 42);
-            ovl_text(330, y, line, i == sel ? C_ACCENT : C_TEXT);
+            ovl_text(330, y, line,
+                     (!app_game_is_bios() && !app_game_is_exe() && !hooks_game_serial()[0] && (a == 1 || a == 2 || a == 7)) ? C_DIM
+                     : i == sel ? C_ACCENT : C_TEXT);
         }
         {
             char l2[80];

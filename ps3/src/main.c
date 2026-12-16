@@ -40,6 +40,7 @@ int disc_title_for(const char *serial, char *title, size_t n);   /* disc.c */
 const char *game_display_name(void) { return game_title[0] ? game_title : game_name; }
 static int game_is_disc;        /* the game runs from the disc in the console's drive */
 static int game_is_bios;        /* the running "game" is the BIOS menu (no disc, no serial) */
+static int game_is_exe;         /* a bare .exe: no disc, no serial, bucket by file name */
 const char *app_game_name(void) { return game_name; }
 /* A LibCrypt game without its .sbi (or the disc's subchannel): webMAN's
    LibCrypt pack puts the protection data for every such game in
@@ -49,6 +50,8 @@ extern void UnloadSBI(void);
 extern int check_unsatisfied_libcrypt(void);              /* libpcsxcore/database.c */
 extern int libretro_libcrypt_missing;                      /* frontend/libretro.c */
 extern char CdromId[10];
+extern int psx_state_skip_disk_index;   /* frontend/libretro.c: serial-bucket load keeps the mounted disc */
+static int state_from_serial_bucket;
 static void lsd_try(void)
 {
     char p[128];
@@ -108,6 +111,7 @@ const char *game_bios_card_get(int slot)
     return bios_card[slot - 1];
 }
 int app_game_is_bios(void) { return game_is_bios; }
+int app_game_is_exe(void) { return game_is_exe; }
 
 /* ---------------- system events (PS button menu, quit from the XMB) ---------------- */
 static void sysutil_cb(u64 status, u64 param, void *user)
@@ -651,14 +655,37 @@ static void fps_overlay(double fps, double out_fps, double speed)
     last_gen = video_overlay_generation();
 }
 
-/* named after the ROM file, which is unique per game (disc serials are missing
-   for EXEs and some discs). Slot 0 keeps the original name (".state"), slots
-   1..9 add the number. */
-static void path_state(char *out, size_t n, int slot, const char *suffix)
+/* Save states are locked to the mounted disc: the bucket is CdromId, the
+   identity the core reports from the disc's SYSTEM.CNF boot executable
+   (the serial on commercial discs, whatever the maker named it on
+   homebrew). A swap clears CdromId until the new disc is verified, and
+   the menu greys the state rows out in that window, so a state can never
+   land in the previous disc's bucket. Slot 0 keeps the original name
+   (".state"), slots 1..9 add the number. Reads fall back to the old
+   ROM-file-name bucket so states saved before this change stay visible;
+   saves always write the disc bucket. */
+static void path_state_bucket(char *out, size_t n, int slot, const char *suffix, const char *bucket)
 {
     char num[12] = "";
     if (slot > 0) snprintf(num, sizeof num, "%d", slot);
-    snprintf(out, n, APP_DIR "/states/%s.state%s%s", game_name[0] ? game_name : "unknown", num, suffix);
+    snprintf(out, n, APP_DIR "/states/%s.state%s%s", bucket, num, suffix);
+}
+static void path_state(char *out, size_t n, int slot, const char *suffix)
+{
+    const char *bucket = (!game_is_bios && !game_is_exe && CdromId[0]) ? CdromId
+                         : game_name[0] ? game_name : "unknown";
+    path_state_bucket(out, n, slot, suffix, bucket);
+}
+/* the path a read should use: the disc bucket when its file exists, else
+   the old ROM-file-name bucket */
+static int path_state_read(char *out, size_t n, int slot, const char *suffix)
+{
+    struct stat st;
+    path_state(out, n, slot, suffix);
+    if (game_is_bios || game_is_exe || !CdromId[0]) return 0;
+    if (stat(out, &st) == 0) return 1;
+    path_state_bucket(out, n, slot, suffix, game_name[0] ? game_name : "unknown");
+    return 0;
 }
 
 static void apply_spu_mdec(void);
@@ -785,7 +812,7 @@ int game_state_thumb(int slot, uint32_t *px, int *w, int *h)
     unsigned char hd[8];
     FILE *f;
     int ok = 0;
-    path_state(path, sizeof path, slot, ".thumb");
+    path_state_read(path, sizeof path, slot, ".thumb");
     if (!(f = fopen(path, "rb"))) return 0;
     if (fread(hd, 1, 8, f) == 8 && !memcmp(hd, "THM1", 4)) {
         *w = hd[4] << 8 | hd[5]; *h = hd[6] << 8 | hd[7];
@@ -803,6 +830,7 @@ int game_save_state(int slot)
     FILE *f;
     int ok = 0;
     if (!buf) { logf_("save state: out of memory (%u bytes)\n", (unsigned)sz); return 0; }
+    if (!game_is_bios && !game_is_exe && !CdromId[0]) { free(buf); logf_("save state: disc not identified yet\n"); return 0; }
     path_state(tmp, sizeof tmp, slot, ".tmp");
     path_state(path, sizeof path, slot, "");
     logf_("save state slot %d: saving (%u bytes)\n", slot, (unsigned)sz);
@@ -844,7 +872,8 @@ int game_load_state(int slot)
     FILE *f;
     int ok = 0;
     if (!buf) return 0;
-    path_state(path, sizeof path, slot, "");
+    if (!game_is_bios && !game_is_exe && !CdromId[0]) { free(buf); return 0; }
+    state_from_serial_bucket = path_state_read(path, sizeof path, slot, "");
     logf_("load state slot %d: loading\n", slot);
     log_sync();
     if ((f = fopen(path, "rb"))) {
@@ -863,7 +892,9 @@ int game_load_state(int slot)
                 logf_("BIOS logo done (state loaded): renderer as set\n");
                 hooks_apply_gpu_settings();
             }
+            psx_state_skip_disk_index = state_from_serial_bucket;
             ok = run_core_state(buf, sz, 1);
+            psx_state_skip_disk_index = 0;
             apply_spu_mdec();
             /* The core tells the renderer that all of VRAM changed during its GPU
                load step, before it reads the saved VRAM: the RSX renderer re-uploaded
@@ -886,7 +917,7 @@ const char *game_state_info(int slot, char *out, size_t n)
 {
     char path[600];
     struct stat st;
-    path_state(path, sizeof path, slot, "");
+    path_state_read(path, sizeof path, slot, "");
     if (stat(path, &st) != 0) snprintf(out, n, "empty");
     else {
         time_t t = st.st_mtime;
@@ -1125,6 +1156,8 @@ static void run_game(const char *path)
     int is_bios = !strcmp(path, "bios:");   /* game-list Boot BIOS entry: BIOS menu, no disc */
     game_is_disc = !is_bios && !strncmp(path, "cdrom:", 6);
     game_is_bios = is_bios;
+    { const char *dot = strrchr(path, '.');
+      game_is_exe = !is_bios && !game_is_disc && dot && !strcasecmp(dot, ".exe"); }
     if (is_bios)
         snprintf(game_name, sizeof game_name, "BIOS");   /* no per-game file exists for it, so global settings stay */
     else {
