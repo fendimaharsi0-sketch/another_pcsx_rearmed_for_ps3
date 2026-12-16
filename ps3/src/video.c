@@ -1026,6 +1026,14 @@ static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
     if (sw < 16 || sh < 16) return 0;
     cw = sw > FI_W ? FI_W : sw;
     ch = sh > FI_H ? FI_H : sh;
+    /* Never capture/store more pixels than the TV rectangle shows (e.g. 4x on 480p/720p) */
+    if (x1 > x0 && y1 > y0) {
+        unsigned dw = (unsigned)(x1 - x0 + 0.5f), dh = (unsigned)(y1 - y0 + 0.5f);
+        if (dw >= 16 && dh >= 16) {
+            if (cw > dw) cw = dw;
+            if (ch > dh) ch = dh;
+        }
+    }
 
     /* Detect stable 50-60fps games over 1s (60 VSync) windows; keep interpolation on below 48fps */
     if (fi.fresh && fi.runs <= 1) fi.win_fresh++;
@@ -1175,7 +1183,10 @@ static int fi_process(u8 *loc, u32 *off, unsigned *tw, unsigned *th, u32 *pitch,
     fi.out_shown = 1;
     fi.warps++;
     fi_bind_interp(cw, ch, t);
-    if (!downstream) {
+    /* interp.fcg compiles to 60 fp40 instr / 5 R-regs vs 1 instr / 0 R-reg for blit.fcg:
+     * direct-to-screen only pays off once capture reaches >=75% of screen area (e.g. 4x on 1080p,
+     * 3x+ on 720p). Below 75% (including 3.5x on 1080p & 2.5x on 720p), warp in fi.out + blit. */
+    if (!downstream && (float)cw * ch * 4.0f >= (x1 - x0) * (y1 - y0) * 3.0f) {
         quad(x0, y0, x1, y1, 0.f, 0.f, (float)cw / FI_W, (float)ch / FI_H, 1.f / FI_W, 1.f / FI_H, 32);
         return 1;
     }
