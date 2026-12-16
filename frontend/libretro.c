@@ -1352,6 +1352,11 @@ bool retro_serialize(void *data, size_t size)
 
 static bool disk_set_image_index(unsigned int index);
 
+/* Set by the PS3 frontend when the state comes from the serial bucket:
+   the mounted disc is already the state's disc, so the stored disc
+   index (which depends on the boot path, not the disc) must not swap. */
+int psx_state_skip_disk_index;
+
 bool retro_unserialize(const void *data, size_t size)
 {
    int ret;
@@ -1359,7 +1364,8 @@ bool retro_unserialize(const void *data, size_t size)
    ret = LoadState(data);
    if (ret)
       return false;
-   if (CdromFrontendId != -1 && CdromFrontendId != disk_current_index)
+   if (!psx_state_skip_disk_index &&
+       CdromFrontendId != -1 && CdromFrontendId != disk_current_index)
       disk_set_image_index(CdromFrontendId);
    return true;
 }
@@ -1549,6 +1555,11 @@ static bool disk_set_image_index(unsigned int index)
       LogErr("failed to open cdr plugin\n");
       return false;
    }
+
+   /* Identify the new disc now, while the frontend is still paused:
+      CdromId (from SYSTEM.CNF) is the save-state bucket and the cheat
+      lookup key, and it must not stay empty until the game resumes. */
+   CheckCdrom();
 
    if (!disk_ejected)
    {
@@ -2022,6 +2033,8 @@ bool retro_load_game(const struct retro_game_info *info)
    }
    is_m3u = (strcasestr(info->path, ".m3u") != NULL);
    is_exe = (strcasestr(info->path, ".exe") != NULL);
+   if (is_exe)
+      CdromId[0] = '\0';   /* no disc: never keep the previous game's serial */
    /* "bios:" is the PS3 frontend's Boot BIOS entry (menu_run): boot the
       BIOS menu with no disc, so the BIOS memory-card manager can run.
       The frontend only offers it when a real BIOS file is present. */

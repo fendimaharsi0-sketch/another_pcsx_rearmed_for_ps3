@@ -237,7 +237,8 @@ extern volatile int app_exit_requested;
 void log_memory(const char *when);
 void app_poll_system(void);
 const char *app_game_name(void);   /* ROM file name without extension ("BIOS" for the BIOS menu) */
-int app_game_is_bios(void);        /* the running "game" is the BIOS menu, not a disc/image */
+int app_game_is_bios(void);
+int app_game_is_exe(void);         /* a bare .exe, not a disc/image */        /* the running "game" is the BIOS menu, not a disc/image */
 /* ---- cheats (main.c): feeding the core's dormant cheat engine ---- */
 void cheat_apply_saved(int include_manual);  /* reset + feed enabled codes from the state file; gate, BIOS and serial checked inside */
 void cheat_reset_all(void);                  /* clear all fed codes + pending manual disables */
